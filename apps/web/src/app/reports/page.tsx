@@ -1,5 +1,6 @@
 'use client';
 
+import AppNavbar from '@/components/AppNavbar';
 import React, { useState, useEffect, useMemo } from 'react';
 import { fetchApi } from '@/lib/api';
 import * as XLSX from 'xlsx';
@@ -284,8 +285,9 @@ export default function TripReportsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] py-8 px-4 sm:px-6">
-      <div className="max-w-[1440px] mx-auto space-y-6">
+    <div className="min-h-screen bg-[#F5F7FA]">
+      <AppNavbar />
+      <div className="max-w-[1440px] mx-auto space-y-6 py-8 px-4 sm:px-6">
         {/* Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">

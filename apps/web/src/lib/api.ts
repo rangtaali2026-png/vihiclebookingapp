@@ -11,10 +11,10 @@ export async function fetchApi<T>(endpoint: string, options: RequestInit = {}): 
   const cleanPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   const url = `${cleanBase}${cleanPath}`;
 
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {}),
-  };
+  const headers = new Headers(options.headers);
+  headers.set('Content-Type', 'application/json');
+  const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
+  if (token && !headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + token);
 
   const response = await fetch(url, {
     ...options,
@@ -30,6 +30,12 @@ export async function fetchApi<T>(endpoint: string, options: RequestInit = {}): 
     throw new Error(`API responded with invalid non-JSON content (${response.status}): ${text.slice(0, 150)}...`);
   }
 
+  if (response.status === 401 && token && !cleanPath.startsWith('/api/auth/') && typeof window !== 'undefined') {
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('plant_transit_active_session');
+    localStorage.removeItem('user_profile');
+    window.location.replace('/login');
+  }
   if (!response.ok) {
     throw new Error(data.error || `API request failed with status ${response.status}`);
   }

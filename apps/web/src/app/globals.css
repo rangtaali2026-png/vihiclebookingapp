@@ -56,3 +56,159 @@ input[type="text"], input[type="tel"], input[type="search"] {
 input::placeholder {
   color: #94A3B8 !important;
 }
+
+/* SmartDrive corporate identity — ink, sky blue and warm ABG amber. */
+:root { --ink: #132c46; --blue: #1d62d5; --gold: #e77e29; --canvas: #f0f5f9; }
+body { margin: 0; background: var(--canvas); color: var(--ink); }
+button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid #7eb5ff; outline-offset: 2px; }
+.session-loader { min-height:100vh; display:flex; align-items:center; justify-content:center; gap:12px; font-weight:600; font-size:14px; color:#45637e; }
+.loading-dot { display:block; width:16px; height:16px; border:2px solid #d4e2ec; border-top-color:#1d62d5; border-radius:50%; animation:smart-spin .8s linear infinite; }
+@keyframes smart-spin { to { transform:rotate(360deg); } }
+.brand-client { display:flex; align-items:center; height:86px; flex-shrink:0; }
+.brand-client img { width:auto; height:100%; object-fit:contain; max-width:125px; }
+.brand-client.compact { height:40px; }
+.brand-client.compact img { max-width:66px; }
+.brand-client-fallback { display:flex; flex-direction:column; color:#aa2027; letter-spacing:.04em; }
+.brand-client-fallback strong { font-size:20px; font-weight:900; }
+.brand-client-fallback span { font-size:9px; color:#8d582d; }
+.partner-brand { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; }
+.partner-brand span { color:#687d8e; font-size:10px; font-weight:600; }
+.partner-brand img { object-fit:contain; width:125px; max-height:55px; }
+.login-page { min-height:100vh; display:grid; place-items:center; padding:32px; background:radial-gradient(ellipse at 8% 7%,#dbeafb 0,transparent 40%),radial-gradient(ellipse at 95% 93%,#ffe8d3 0,transparent 30%),#f5f7fa; }
+.login-shell { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); max-width:1180px; width:100%; min-height:660px; background:#fff; border:1px solid rgba(255,255,255,.9); border-radius:28px; overflow:hidden; box-shadow:0 32px 90px -30px #17395843; }
+.login-visual { min-height:640px; position:relative; overflow:hidden; isolation:isolate; background:#153452 url('/branding/fleet-campus.png') center / cover no-repeat; }
+.login-visual-overlay { position:absolute; inset:0; background:linear-gradient(180deg,rgba(13,33,52,.83) 0,rgba(14,35,54,.67) 35%,rgba(13,34,54,.05) 67%,rgba(12,32,53,.84) 100%); z-index:-1; }
+.login-visual-content { height:100%; padding:36px 40px; color:#fff; display:flex; flex-direction:column; position:relative; gap:40px; }
+.visual-brand { font-size:25px; letter-spacing:-.6px; font-weight:800; display:flex; align-items:center; gap:12px; }
+.visual-brand > span { display:grid; place-items:center; width:47px; height:47px; background:#ffffff20; border:1px solid #ffffff55; border-radius:13px; backdrop-filter:blur(8px); }
+.visual-copy { max-width:480px; margin-top:12px; }
+.visual-kicker { font-size:11px; letter-spacing:.17em; font-weight:800; color:#ffcb88; margin-bottom:16px; }
+.visual-copy h1 { font-size:clamp(36px,4vw,60px); line-height:1.06; letter-spacing:-.044em; font-weight:800; text-shadow:0 2px 15px #0004; }
+.visual-copy > p:last-child { color:#ecf4fc; font-size:16px; line-height:1.7; margin-top:16px; max-width:340px; }
+.visual-features { margin-top:auto; display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+.visual-features > div { display:flex; flex-direction:column; align-items:flex-start; gap:10px; padding:13px; background:#0c233b55; border:1px solid #ffffff44; border-radius:15px; color:white; backdrop-filter:blur(9px); font-size:12px; font-weight:600; }
+.visual-features svg { width:20px; height:20px; color:#fcc079; }
+.login-panel { padding:36px clamp(28px,4.6vw,64px); display:flex; flex-direction:column; justify-content:center; gap:26px; }
+.login-brand-row { display:flex; align-items:center; justify-content:space-between; gap:18px; border-bottom:1px solid #e5ebf1; padding-bottom:21px; }
+.login-welcome h2 { color:#142d49; font-weight:800; font-size:clamp(26px,2.45vw,35px); letter-spacing:-.035em; line-height:1.15; }
+.login-welcome p { font-size:14px; color:#63788b; line-height:1.5; margin-top:9px; }
+.login-form { display:grid; gap:9px; }
+.login-form label { font-size:13px; font-weight:700; color:#31485c; margin-top:6px; }
+.login-input { height:52px; border:1px solid #d9e3ee; border-radius:12px; background:#f9fbfd; display:flex; align-items:center; padding:0 14px; gap:11px; color:#7891a8; transition:border .15s,box-shadow .15s; }
+.login-input:focus-within { border-color:#4486e9; box-shadow:0 0 0 4px #e5efff; background:#fff; }
+.login-input input { width:100%; min-width:0; outline:none; border:none; background:transparent; color:#132c46; font-size:14px; height:100%; }
+.login-input input:focus-visible { outline:none; }
+.password-toggle { display:grid; place-items:center; padding:5px; border-radius:6px; color:#7891a8; }
+.password-toggle:hover { background:#e9f0f7; }
+.login-submit { display:flex; align-items:center; justify-content:center; gap:10px; min-height:51px; margin-top:13px; border-radius:12px; background:linear-gradient(110deg,#174fad,#236de2 70%,#2b81eb); color:#fff; font-weight:750; font-size:15px; box-shadow:0 9px 19px #1d62d533; transition:transform .15s,box-shadow .15s; }
+.login-submit:hover { transform:translateY(-1px); box-shadow:0 12px 24px #1d62d547; }
+.login-submit:disabled { opacity:.65; transform:none; cursor:wait; }
+.login-error { border:1px solid #f2b9bf; background:#fff3f3; color:#a52b39; border-radius:12px; padding:12px; font-size:13px; line-height:1.5; }
+.login-secondary { display:grid; gap:16px; }
+.demo-trigger { display:flex; align-items:center; gap:12px; text-align:left; color:#225ba7; background:#eef5fc; padding:14px; border:1px solid #d4e4f6; border-radius:12px; transition:background .15s; }
+.demo-trigger:hover { background:#e0edff; }
+.demo-trigger span { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.demo-trigger strong { font-size:13px; }
+.demo-trigger small { font-size:11px; color:#52708b; }
+.driver-link { display:flex; gap:7px; align-items:center; justify-content:center; color:#43627d; font-weight:650; font-size:13px; }
+.driver-link:hover { color:#1d62d5; }
+.login-footer { margin-top:auto; display:flex; gap:6px; align-items:center; justify-content:center; color:#899aa8; font-size:11px; border-top:1px solid #e5ebf1; padding-top:17px; }
+.dialog-backdrop { position:fixed; inset:0; background:#102c466b; backdrop-filter:blur(6px); display:grid; place-items:center; z-index:100; padding:16px; }
+.demo-dialog { background:#fff; width:100%; max-width:580px; padding:24px; border-radius:20px; box-shadow:0 25px 70px #0003; max-height:88vh; display:flex; flex-direction:column; gap:18px; }
+.demo-list { overflow:auto; display:grid; gap:8px; padding:2px; }
+.demo-entry { border:1px solid #dce5ee; border-radius:12px; display:flex; align-items:center; gap:7px; padding:12px; }
+.demo-entry:focus-within,.demo-entry:hover { border-color:#6aa0ed; }
+.demo-entry.demo-featured { background:#f0f7ff; border-color:#bad7fb; }
+.demo-select { flex:1; min-width:0; text-align:left; display:flex; flex-direction:column; gap:3px; }
+.demo-select strong { font-size:14px; color:#173452; }
+.demo-select small { font-size:12px; color:#6a8195; }
+.demo-credential { font-family:ui-monospace,monospace; font-size:11px; color:#225ba7; word-break:break-word; }
+.demo-credential span { color:#9bacbc; }
+.demo-copy { border:1px solid #d9e4f1; width:36px; height:36px; border-radius:9px; display:grid; place-items:center; color:#376cb7; background:#fff; flex:none; }
+
+.app-header { position:sticky; top:0; z-index:40; background:#fff; box-shadow:0 5px 18px #13375909; border-bottom:1px solid #dfe8f0; }
+.app-header-main { max-width:1360px; margin:auto; padding:10px 24px; display:flex; justify-content:space-between; gap:12px; align-items:center; min-height:70px; }
+.app-brand-icon { width:40px; height:40px; color:#fff; display:grid; place-items:center; background:linear-gradient(135deg,#164e99,#328bea); border-radius:12px; box-shadow:0 5px 15px #286eba30; }
+.app-header .partner-brand { flex-direction:row; gap:8px; }
+.app-header .partner-brand img { max-height:36px; width:92px; }
+.app-nav { max-width:1360px; margin:auto; display:flex; align-items:center; padding:0 24px 9px; gap:5px; overflow-x:auto; scrollbar-width:thin; }
+.app-nav-link { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:650; padding:9px 13px; border-radius:8px; white-space:nowrap; color:#556f87; }
+.app-nav-link:hover { color:#1d62d5; background:#f4f7fc; }
+.app-nav-link.active { color:#1b58b5; background:#eaf2fe; font-weight:800; }
+.logout-button { padding:8px 11px; border-radius:9px; background:#f5f8fb; border:1px solid #dfe8f0; color:#4b657a; font-size:12px; font-weight:650; display:flex; align-items:center; gap:6px; white-space:nowrap; }
+.logout-button:hover { background:#fff2f2; color:#a82838; border-color:#f5c4cc; }
+
+/* Employee request workspace — dedicated header, photography and consistent form cards. */
+.request-page { background:linear-gradient(#edf4fb,#f6f8fa 380px); min-height:100vh; }
+.request-main { max-width:1220px; margin:auto; padding:28px 24px 48px; }
+.request-hero { position:relative; isolation:isolate; min-height:225px; display:flex; align-items:center; justify-content:space-between; color:#fff; padding:30px 33px; margin-bottom:23px; overflow:hidden; border-radius:21px; background:#173b5f url('/branding/fleet-campus.png') right 48% / cover no-repeat; box-shadow:0 10px 30px -15px #1b416d6b; }
+.request-hero:before { content:''; position:absolute; z-index:-1; inset:0; background:linear-gradient(90deg,#0c2947 0%,#10304ce8 40%,#12365845 80%,#173b5f12 100%); }
+.request-hero h1 { font-size:clamp(25px,3vw,38px); font-weight:800; line-height:1.2; letter-spacing:-.035em; margin:9px 0; }
+.request-hero p { color:#dfedfc; font-size:14px; line-height:1.6; max-width:490px; }
+.request-hero .eyebrow { font-size:11px; font-weight:700; color:#ffcf96; letter-spacing:.09em; }
+.request-hero-actions { align-self:flex-end; z-index:1; }
+.request-hero-actions button { display:flex; align-items:center; gap:8px; padding:11px 16px; border-radius:10px; color:#173c65; background:#fff; box-shadow:0 6px 18px #0003; font-size:13px; font-weight:750; white-space:nowrap; }
+.request-hero-actions button:hover { background:#e3efff; }
+.request-meta { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; color:#45617c; margin:0 1px 20px; font-size:13px; }
+.request-meta strong { color:#183a5b; }
+.request-page form > .request-section { border:1px solid #dce6ef; border-radius:16px; padding:25px; background:#fff; box-shadow:0 5px 18px #17395908; }
+.request-section h2 { font-size:16px; text-transform:none; letter-spacing:0; color:#183c61; font-weight:750; padding-bottom:14px; border-bottom:1px solid #e4edf4; }
+.request-section h2 svg { color:#286ed5; }
+.request-section label { font-size:12px; color:#3f566d; }
+.request-section input:not([type=checkbox]), .request-section select, .request-section textarea { font-size:13px; min-height:42px; border-color:#d7e1ec; background:#fbfdff; }
+.request-section input:disabled, .request-section input:read-only { background:#f0f4f8; color:#60758a !important; }
+.request-submit { min-height:49px; border-radius:12px; padding:0 24px; background:linear-gradient(110deg,#194fa9,#2777e3); color:#fff; font-weight:750; font-size:14px; display:flex; align-items:center; gap:8px; box-shadow:0 8px 20px #255fc443; }
+.request-submit:hover { filter:brightness(1.06); }
+.request-submit:disabled { opacity:.6; }
+.request-footer { padding-top:24px; display:flex; justify-content:center; }
+@media(max-width:900px) {
+  .login-page { padding:20px; }
+  .login-shell { grid-template-columns:1fr 1fr; min-height:590px; }
+  .login-visual { min-height:590px; }
+  .login-visual-content { padding:24px; gap:22px; }
+  .visual-features { grid-template-columns:1fr; gap:6px; }
+  .visual-features > div { flex-direction:row; align-items:center; padding:9px; }
+  .login-panel { padding:28px; gap:20px; }
+}
+@media(max-width:650px) {
+  .login-page { padding:0; display:block; background:#fff; }
+  .login-shell { display:flex; flex-direction:column; border:0; border-radius:0; box-shadow:none; }
+  .login-visual { min-height:260px; height:260px; background-position:center 55%; }
+  .login-visual-overlay { background:linear-gradient(90deg,#0d2b47e6,#0d2b4744); }
+  .login-visual-content { padding:22px; gap:9px; }
+  .visual-brand { font-size:18px; gap:8px; }
+  .visual-brand > span { width:34px; height:34px; }
+  .visual-brand svg { width:20px; }
+  .visual-copy { margin-top:6px; }
+  .visual-copy h1 { font-size:34px; }
+  .visual-copy > p:last-child { font-size:12px; margin-top:8px; max-width:250px; }
+  .visual-kicker { margin-bottom:7px; font-size:9px; letter-spacing:.1em; }
+  .visual-features { display:none; }
+  .login-panel { padding:24px; gap:20px; }
+  .login-brand-row { padding-bottom:15px; }
+  .brand-client { height:64px; }
+  .partner-brand img { max-height:47px; }
+  .app-header-main { padding:8px 12px; min-height:56px; }
+  .app-header-main .brand-client.compact { height:34px; }
+  .app-brand-icon { width:32px; height:32px; border-radius:8px; }
+  .app-header-main a > span:last-child { font-size:15px; }
+  .app-header-main .logout-button { padding:8px; }
+  .app-nav { padding:0 12px 7px; }
+  .request-main { padding:14px 12px 30px; }
+  .request-hero { padding:21px; min-height:220px; align-items:flex-start; flex-direction:column; gap:16px; background-position:center; }
+  .request-hero:before { background:linear-gradient(90deg,#0c2947ef,#0c294777); }
+  .request-hero p { font-size:12px; }
+  .request-hero-actions { align-self:flex-start; }
+  .request-page form > .request-section { padding:16px; }
+  .request-submit { width:100%; justify-content:center; }
+}
+@media (prefers-reduced-motion: reduce) { *,*:before,*:after { transition:none!important; animation-duration:.01ms!important; } }
+.request-section h2.approval-heading { padding-bottom:0; border-bottom:0; }
+.driver-login-background { background:linear-gradient(110deg,#102e4bd9,#102e4b70),url('/branding/fleet-campus.png') center / cover fixed; }
+@media(max-width:1150px) { .header-partner .partner-brand span { display:none; } }
+@media(max-width:650px) {
+  .header-partner .partner-brand img { width:64px; max-height:33px; }
+  .app-header-main > div:last-child { gap:7px; }
+}
+@media(max-width:355px) { .header-partner .partner-brand img { width:48px; } .app-header-main { padding:8px; } .app-header-main > div:first-child { gap:7px; } }

@@ -1,4 +1,5 @@
 'use client';
+import { ClientBrand, PartnerBrand } from '@/components/Branding';
 
 import React, { useState, useEffect } from 'react';
 import { fetchApi } from '@/lib/api';
@@ -313,7 +314,7 @@ export default function DriverPortalPage() {
   // =========================================================================
   if (!driver) {
     return (
-      <div className="min-h-screen bg-[#F5F7FA] flex items-center justify-center p-4">
+      <div className="driver-login-background min-h-screen flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 shadow-sm space-y-6">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
@@ -329,6 +330,7 @@ export default function DriverPortalPage() {
               <p className="text-xs text-slate-500">Chauffeur Boarding &amp; Trip Execution Portal</p>
             </div>
           </div>
+          <div className="login-brand-row"><ClientBrand /><PartnerBrand /></div>
 
           {authError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
@@ -361,7 +363,7 @@ export default function DriverPortalPage() {
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter PIN (12345)"
+                  placeholder="Enter your PIN"
                   className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-slate-900 font-bold focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -393,6 +395,7 @@ export default function DriverPortalPage() {
             <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
               <Car className="w-5 h-5" />
             </div>
+            <ClientBrand compact />
             <div>
               <span className="text-sm font-black text-slate-900 block">{driver.name}</span>
               <span className="text-[11px] font-mono text-slate-500">{driver.mobile_number}</span>

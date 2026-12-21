@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 
-export type UserRole = 'SUPER_ADMIN' | 'PLANT_SUPERVISOR' | 'FLEET_ADMIN' | 'EMPLOYEE_RIDER' | 'DRIVER';
+export type UserRole = 'SUPER_ADMIN' | 'PLANT_SUPERVISOR' | 'FLEET_ADMIN' | 'EMPLOYEE_RIDER' | 'DRIVER' | 'DISPATCHER' | 'FH_APPROVER' | 'UH_APPROVER' | 'FH_HR_ADMIN';
 
 export interface UserSession {
   userId: string;
@@ -11,22 +11,37 @@ export interface UserSession {
   role: UserRole;
   siteId: string | null;
   siteName: string;
+  employeeId?: string;
+  department?: string;
+  mobile?: string;
+  expiresAt?: number;
+}
+
+export function homeForRole(role: UserRole): string {
+  if (role === 'EMPLOYEE_RIDER') return '/book';
+  if (role === 'SUPER_ADMIN') return '/super-admin/sites';
+  if (role === 'FH_APPROVER' || role === 'UH_APPROVER') return '/approvals';
+  if (role === 'DRIVER') return '/driver';
+  return '/dispatch';
+}
+
+export function clearCorporateSession() {
+  localStorage.removeItem('plant_transit_active_session');
+  localStorage.removeItem('user_profile');
+  localStorage.removeItem('auth_token');
+  document.cookie = 'app-user-role=; path=/; max-age=0;';
+  document.cookie = 'app-auth-session=; path=/; max-age=0;';
 }
 
 interface AuthContextType {
   session: UserSession | null;
   isAuthenticated: boolean;
-  login: (sessionData: UserSession) => void;
+  login: (sessionData: UserSession, token: string) => void;
   logout: () => void;
-  switchRole: (newRole: UserRole, siteId?: string, siteName?: string) => void;
 }
 
 const AuthContext = createContext<AuthContextType>({
-  session: null,
-  isAuthenticated: false,
-  login: () => {},
-  logout: () => {},
-  switchRole: () => {},
+  session: null, isAuthenticated: false, login: () => {}, logout: () => {},
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -34,48 +49,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const saved = localStorage.getItem('plant_transit_active_session');
-    if (saved) {
-      try {
-        setSession(JSON.parse(saved));
-      } catch (e) {
-        console.error('Failed to parse saved session:', e);
+    try {
+      const saved = localStorage.getItem('plant_transit_active_session');
+      const token = localStorage.getItem('auth_token');
+      const restored = saved ? JSON.parse(saved) as UserSession : null;
+      if (restored?.userId && token && restored.expiresAt && restored.expiresAt > Date.now() / 1000) {
+        setSession(restored);
+      } else {
+        clearCorporateSession();
       }
+    } catch {
+      clearCorporateSession();
     }
     setLoading(false);
   }, []);
 
-  const login = (sessionData: UserSession) => {
-    setSession(sessionData);
+  useEffect(() => {
+    if (!session?.expiresAt) return;
+    const timer = window.setTimeout(() => {
+      clearCorporateSession();
+      setSession(null);
+    }, Math.max(0, session.expiresAt * 1000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [session]);
+
+  const login = (sessionData: UserSession, token: string) => {
+    if (!token) throw new Error('No authenticated session returned.');
+    localStorage.setItem('auth_token', token);
     localStorage.setItem('plant_transit_active_session', JSON.stringify(sessionData));
-    document.cookie = `app-user-role=${sessionData.role}; path=/; max-age=604800; SameSite=Lax`;
-    document.cookie = `app-auth-session=${sessionData.userId}; path=/; max-age=604800; SameSite=Lax`;
+    // Compatibility with the existing approval, dispatch and reporting modules.
+    localStorage.setItem('user_profile', JSON.stringify({
+      ...sessionData, id: sessionData.userId, name: sessionData.fullName,
+      full_name: sessionData.fullName, role: sessionData.role,
+    }));
+    setSession(sessionData);
   };
 
   const logout = () => {
+    clearCorporateSession();
     setSession(null);
-    localStorage.removeItem('plant_transit_active_session');
-    document.cookie = 'app-user-role=; path=/; max-age=0;';
-    document.cookie = 'app-auth-session=; path=/; max-age=0;';
   };
 
-  const switchRole = (newRole: UserRole, siteId?: string, siteName?: string) => {
-    if (!session) return;
-    const updated: UserSession = {
-      ...session,
-      role: newRole,
-      siteId: siteId !== undefined ? siteId : session.siteId,
-      siteName: siteName || session.siteName,
-    };
-    login(updated);
-  };
-
-  if (loading) {
-    return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-xs text-slate-500">Initializing session...</div>;
-  }
-
+  if (loading) return <div className="session-loader"><span className="loading-dot" /> Loading SmartDrive…</div>;
   return (
-    <AuthContext.Provider value={{ session, isAuthenticated: !!session, login, logout, switchRole }}>
+    <AuthContext.Provider value={{ session, isAuthenticated: !!session, login, logout }}>
       {children}
     </AuthContext.Provider>
   );

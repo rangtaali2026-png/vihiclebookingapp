@@ -1,4 +1,5 @@
 import { WorkerMailer } from 'worker-mailer';
+import { corporateProfile, corporateRole, createCorporateAuthClient, createCorporateDataClient, verifiedCorporateUser } from './services/corporate-auth';
 
 import { createClient } from '@supabase/supabase-js';
 import type { CreateBookingPayload, Vehicle } from '@plant-transit/shared-types';
@@ -179,8 +180,59 @@ export default {
     try {
       const supabase = getSupabase(env);
 
+      // Corporate login: passwords are verified by Supabase Auth. The application's
+      // role and site come exclusively from administrator-managed app_metadata.
+      if (request.method === 'POST' && path === '/api/auth/login') {
+        const body = await request.json() as { email?: string; password?: string };
+        if (typeof body.email !== 'string' || typeof body.password !== 'string' || !body.email.trim() || !body.password) {
+          return jsonResponse({ error: 'Email and password are required.' }, 400, corsHeaders);
+        }
+        const authClient = createCorporateAuthClient(env);
+        const { data, error } = await authClient.auth.signInWithPassword({
+          email: body.email.trim().toLowerCase(), password: body.password,
+        });
+        if (error || !data.user || !data.session) {
+          return jsonResponse({ error: 'Invalid email or password.' }, 401, corsHeaders);
+        }
+        const role = corporateRole(data.user);
+        if (!role || role === 'DRIVER') {
+          return jsonResponse({ error: 'This account is not assigned to a corporate portal role.' }, 403, corsHeaders);
+        }
+        const siteId = data.user.app_metadata?.site_id;
+        if (role === 'EMPLOYEE_RIDER' && (typeof siteId !== 'string' || !siteId)) {
+          return jsonResponse({ error: 'Your account needs an assigned plant site. Contact the administrator.' }, 403, corsHeaders);
+        }
+        let profile: any = null;
+        let siteName: string | undefined;
+        if (siteId) {
+          const { data: site } = await authClient.from('sites').select('site_name').eq('id', siteId).maybeSingle();
+          siteName = site?.site_name;
+          const { data: row } = await authClient.from('site_users').select('full_name, employee_id, department, mobile_number, is_active').eq('user_id', data.user.id).eq('site_id', siteId).maybeSingle();
+          if (row?.is_active === false) return jsonResponse({ error: 'This account is inactive.' }, 403, corsHeaders);
+          profile = row;
+        }
+        return jsonResponse({ token: data.session.access_token, user: corporateProfile(data.user, data.session.expires_at || Math.floor(Date.now() / 1000) + data.session.expires_in, profile, siteName) }, 200, corsHeaders);
+      }
+
+      // Protect bookings used by the corporate request and approval screens.
+      // Authenticated employee records are scoped to their verified requester ID.
+      const corporateBooking = ['/api/bookings', '/api/bookings/', '/api/bookings/track'].includes(path);
+      const bookingUser = corporateBooking ? await verifiedCorporateUser(request, env) : null;
+      const bookingRole = bookingUser ? corporateRole(bookingUser) : null;
+      if (corporateBooking && !bookingUser) return jsonResponse({ error: 'Please sign in to continue.' }, 401, corsHeaders);
+      if (corporateBooking && !bookingRole) return jsonResponse({ error: 'Account not authorized.' }, 403, corsHeaders);
+      if (corporateBooking && bookingRole === 'DRIVER') return jsonResponse({ error: 'Use the driver portal.' }, 403, corsHeaders);
+      if (corporateBooking && (request.method === 'POST' || path === '/api/bookings/track') && bookingRole !== 'EMPLOYEE_RIDER') {
+        return jsonResponse({ error: 'Employee account required.' }, 403, corsHeaders);
+      }
+
+
       // --- FLEET INVENTORY ENDPOINTS ---
 
+
+      const bookingDb = bookingUser && bookingRole === 'EMPLOYEE_RIDER'
+        ? createCorporateDataClient(env, (request.headers.get('Authorization') || '').slice(7).trim())
+        : supabase;
 
       // GET /api/drivers (and /api/fleet/drivers alias)
       if (request.method === 'GET' && (path === '/api/drivers' || path === '/api/fleet/drivers')) {
@@ -2043,6 +2095,7 @@ export default {
             stage: 'DH' | 'FH' | 'UH' | 'FH_HR_ADMIN';
             decision?: 'APPROVED' | 'REJECTED';
             approver_name?: string;
+            approver_email?: string;
             remarks?: string;
           };
 
@@ -2318,12 +2371,12 @@ export default {
       // SUPER ADMIN EMAIL DISPATCH SERVICE (OFFICE 365 & GMAIL SMTP)
       // =========================================================================
 
-      const sendSystemEmail = async (
+      async function sendSystemEmail(
         supabaseClient: any,
         toEmails: string[],
         subject: string,
         htmlBody: string
-      ) => {
+      ) {
         const recipients = toEmails.map((e) => String(e || '').trim()).filter((e) => e.includes('@'));
         if (recipients.length === 0) return { skipped: true, reason: 'No valid recipient email' };
 
@@ -2934,43 +2987,17 @@ export default {
         }
       }
 
-      // GET /api/bookings/track?employee_id=...&mobile=... (Employee Self-Service Status Tracker)
+      // GET /api/bookings/track (Authenticated Employee Self-Service Status Tracker)
       if (request.method === 'GET' && path === '/api/bookings/track') {
         try {
-          const empId = (url.searchParams.get('employee_id') || '').trim().toUpperCase();
-          const rawMobile = (url.searchParams.get('mobile') || '').replace(/\D/g, '');
-
-          if (!empId || !rawMobile) {
-            return jsonResponse({ error: 'Both Employee ID and Mobile Number are required.' }, 400, corsHeaders);
-          }
-
-          const last10Mobile = rawMobile.slice(-10);
-
-          const { data: rows, error: queryErr } = await supabase
+          const { data: rows, error: queryErr } = await bookingDb
             .from('bookings')
             .select('*, vehicles!bookings_allotted_vehicle_id_fkey(id, registration_number, model, seat_capacity), drivers!bookings_allotted_driver_id_fkey(id, name, mobile_number)')
-            .ilike('employee_id', empId)
+            .eq('requester_id', bookingUser!.id)
             .order('created_at', { ascending: false })
             .limit(50);
-
-          if (queryErr) {
-            return jsonResponse({ error: queryErr.message }, 500, corsHeaders);
-          }
-
-          const matched = (rows || []).filter((b: any) => {
-            const dbMobile = String(b.mobile || '').replace(/\D/g, '');
-            if (dbMobile && dbMobile.slice(-10) === last10Mobile) return true;
-            // Also check passenger_manifest if primary mobile differs
-            if (Array.isArray(b.passenger_manifest)) {
-              return b.passenger_manifest.some((p: any) => String(p.mobile || '').replace(/\D/g, '').slice(-10) === last10Mobile);
-            }
-            return false;
-          });
-
-          return jsonResponse({
-            success: true,
-            bookings: matched
-          }, 200, corsHeaders);
+          if (queryErr) return jsonResponse({ error: queryErr.message }, 500, corsHeaders);
+          return jsonResponse({ success: true, bookings: rows || [] }, 200, corsHeaders);
         } catch (err: any) {
           return jsonResponse({ error: err.message || 'Failed to track booking status' }, 500, corsHeaders);
         }
@@ -2980,6 +3007,27 @@ export default {
       if (request.method === 'POST' && (path === '/api/bookings' || path === '/api/bookings/')) {
         try {
           const body = await request.json() as any;
+          // Bind the request to the authenticated employee, never to a submitted user/site ID.
+          const trustedSiteId = bookingUser!.app_metadata?.site_id;
+          if (typeof trustedSiteId !== 'string' || !trustedSiteId) {
+            return jsonResponse({ error: 'Your account needs an assigned plant site.' }, 403, corsHeaders);
+          }
+          const { data: employeeProfile } = await bookingDb.from('site_users')
+            .select('full_name, employee_id, department, mobile_number, is_active')
+            .eq('user_id', bookingUser!.id).eq('site_id', trustedSiteId).maybeSingle();
+          if (employeeProfile?.is_active === false) return jsonResponse({ error: 'Inactive account.' }, 403, corsHeaders);
+          body.employee_email = bookingUser!.email;
+          body.employee_name = employeeProfile?.full_name || bookingUser!.user_metadata?.full_name || body.employee_name;
+          body.employee_id = employeeProfile?.employee_id || bookingUser!.app_metadata?.employee_id || body.employee_id;
+          body.department = employeeProfile?.department || bookingUser!.app_metadata?.department || body.department;
+          body.mobile = employeeProfile?.mobile_number || bookingUser!.app_metadata?.mobile || body.mobile;
+          const departure = Date.parse(`${body.travel_date}T${body.pickup_time}:00+05:30`);
+          if (!Number.isFinite(departure) || departure <= Date.now() || !body.pickup_location?.trim() || !body.drop_location?.trim() || !body.purpose_of_travel?.trim()) {
+            return jsonResponse({ error: 'A future travel time, route and travel purpose are required.' }, 400, corsHeaders);
+          }
+          if (body.trip_type === 'Round Trip' && (!body.return_date || body.return_date < body.travel_date)) {
+            return jsonResponse({ error: 'Return date cannot precede travel date.' }, 400, corsHeaders);
+          }
 
           const now = new Date();
           const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
@@ -3060,36 +3108,25 @@ export default {
 
           const travelDate = body.travel_date || now.toISOString().slice(0, 10);
           const pickupTime = body.pickup_time || '09:00';
-          const scheduledStart = body.scheduled_start_time || `${travelDate}T${pickupTime}:00+05:30`;
+          const scheduledStart = `${travelDate}T${pickupTime}:00+05:30`;
           const returnDate = body.return_date || travelDate;
-          const scheduledEnd = body.scheduled_end_time || `${returnDate}T18:00:00+05:30`;
+          const scheduledEnd = `${returnDate}T18:00:00+05:30`;
 
           const originLoc = body.pickup_location || body.origin_location || 'Bharuch Plant Gate 1';
           const destLoc = body.drop_location || body.destination_location || '';
           const isOutstation = Boolean(
-            body.is_outstation !== undefined
-              ? body.is_outstation
-              : (destLoc && !String(destLoc).toLowerCase().includes('bharuch'))
+            (destLoc && !String(destLoc).toLowerCase().includes('bharuch'))
           );
 
           const purposeText = String(body.purpose_of_travel || body.purpose || '').trim();
 
-          // Resolve default site_id
-          let siteId = body.site_id || null;
-          if (!siteId) {
-            const { data: defaultSite } = await supabase
-              .from('sites')
-              .select('id')
-              .limit(1)
-              .maybeSingle();
-            siteId = defaultSite?.id || null;
-          }
+          const siteId = trustedSiteId;
 
           // Exact columns verified against public.bookings schema
           const dbPayload: any = {
             booking_reference: bookingRef,
             site_id: siteId,
-            requester_id: null,
+            requester_id: bookingUser!.id,
             booking_type: 'PRIVATE',
             target_category: body.vehicle_category || body.target_category || 'SEDAN_4',
             origin_location: originLoc,
@@ -3126,7 +3163,7 @@ export default {
             assigned_uh_approver_name: body.assigned_uh_approver_name || null
           };
 
-          const { data: created, error: insErr } = await supabase
+          const { data: created, error: insErr } = await bookingDb
             .from('bookings')
             .insert(dbPayload)
             .select()
@@ -3146,7 +3183,7 @@ export default {
               pickup_point: originLoc,
               drop_point: destLoc
             }));
-            await supabase.from('booking_passengers').insert(rows);
+            await bookingDb.from('booking_passengers').insert(rows);
           }
 
                     // Send booking confirmation receipt to user if optional employee_email was provided
@@ -3183,7 +3220,7 @@ export default {
                   </tr>
                 </table>
                 <p style="font-size:12px;color:#64748b;margin-bottom:0;">
-                  You will receive email updates when your request is approved, rejected, or dispatched. You can also track live status anytime using <strong>Check Request Status</strong> with Employee ID <strong>${resolvedEmpId || 'your ID'}</strong> and Mobile <strong>${resolvedMobile || 'your number'}</strong>.
+                  You will receive email updates when your request is approved, rejected, or dispatched. You can also track live status anytime by signing into SmartDrive and opening <strong>My requests &amp; status</strong>.
                 </p>
               </div>`
             ).catch(() => {});
@@ -3227,14 +3264,15 @@ export default {
       if (request.method === 'GET' && path === '/api/bookings') {
         const siteId = url.searchParams.get('site_id');
         const requesterId = url.searchParams.get('requester_id');
-        let query = supabase
+        let query = bookingDb
           .from('bookings')
           .select('*, vehicles!bookings_allotted_vehicle_id_fkey(id, registration_number, model, seat_capacity, status), drivers!bookings_allotted_driver_id_fkey(id, name, mobile_number, license_number, duty_status), booking_passengers(*)')
           .order('scheduled_start_time', { ascending: false })
           .limit(50);
 
         if (siteId) query = query.eq('site_id', siteId);
-        if (requesterId) query = query.eq('requester_id', requesterId);
+        if (bookingRole === 'EMPLOYEE_RIDER') query = query.eq('requester_id', bookingUser!.id);
+        else if (requesterId) query = query.eq('requester_id', requesterId);
 
         const { data, error } = await query;
         if (error) throw error;

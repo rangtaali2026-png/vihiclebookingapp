@@ -1,307 +1,129 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { fetchApi } from '@/lib/api';
-import { Car, Lock, Mail, HelpCircle, X, KeyRound, Check, Copy, ArrowRight } from 'lucide-react';
+import { homeForRole, useAuth, type UserSession } from '@/lib/auth-context';
+import { ClientBrand, PartnerBrand } from '@/components/Branding';
+import { ArrowRight, CarFront, CalendarCheck2, Route, ShieldCheck, Mail, LockKeyhole, Eye, EyeOff, HelpCircle, X, KeyRound, ChevronRight, Copy, Check } from 'lucide-react';
 
-interface DemoCredential {
-  title: string;
-  email: string;
-  pass: string;
-  role: string;
-  badge: string;
-  redirect: string;
-}
+// These are test-only accounts. They must be provisioned in a sandbox Supabase
+// project; selecting a preset never bypasses password verification.
+const SHOW_DEMO = process.env.NEXT_PUBLIC_SHOW_DEMO_CREDENTIALS === 'true' ||
+  (process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_SHOW_DEMO_CREDENTIALS !== 'false');
 
-const DEMO_CREDENTIALS: DemoCredential[] = [
-  {
-    title: 'Super Admin (Cross-Tenant)',
-    email: 'superadmin@smartdrive.local',
-    pass: 'Admin@2026',
-    role: 'SUPER_ADMIN',
-    badge: 'Full Governance',
-    redirect: '/super-admin/sites'
-  },
-  {
-    title: 'Ride Controller (Dahej)',
-    email: 'fleet.dahej@smartdrive.local',
-    pass: 'Fleet@2026',
-    role: 'DISPATCHER',
-    badge: 'Dispatch & Ride',
-    redirect: '/dispatch'
-  },
-  {
-    title: 'FH Approval (Functional Head)',
-    email: 'rangtaali2026@gmail.com',
-    pass: 'Approver@2026',
-    role: 'FH_APPROVER',
-    badge: 'Outstation Step 2',
-    redirect: '/approvals'
-  },
-  {
-    title: 'UH Approval (Unit Head)',
-    email: 'dvmungara@gmail.com',
-    pass: 'Approver@2026',
-    role: 'UH_APPROVER',
-    badge: 'Outstation Step 3',
-    redirect: '/approvals'
-  },
-  {
-    title: 'FH-HR / Admin Approval',
-    email: 'spandangrasim@gmail.com',
-    pass: 'Approver@2026',
-    role: 'FH_HR_ADMIN',
-    badge: 'Final Sign-Off',
-    redirect: '/dispatch'
-  },
-  {
-    title: 'Plant Employee (Requester)',
-    email: 'employee@grasim.local',
-    pass: 'Emp@2026',
-    role: 'EMPLOYEE',
-    badge: 'Cab Requisition',
-    redirect: '/book'
-  }
+const DEMO_CREDENTIALS = [
+  { title: 'Plant Employee', email: 'employee@grasim.local', pass: 'Emp@2026', description: 'Vehicle request & personal booking status' },
+  { title: 'Super Admin', email: 'superadmin@smartdrive.local', pass: 'Admin@2026', description: 'Plant and platform settings' },
+  { title: 'Ride Controller (Dahej)', email: 'fleet.dahej@smartdrive.local', pass: 'Fleet@2026', description: 'Dispatch and fleet operations' },
+  { title: 'Functional Head', email: 'fh@smartdrive.local', pass: 'Approver@2026', description: 'Outstation FH approval' },
+  { title: 'Unit Head', email: 'uh@smartdrive.local', pass: 'Approver@2026', description: 'Outstation UH approval' },
+  { title: 'FH-HR / Admin', email: 'hr@smartdrive.local', pass: 'Approver@2026', description: 'Final sign-off and allotment' },
 ];
 
 export default function LoginPage() {
   const router = useRouter();
+  const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [showDemoModal, setShowDemoModal] = useState(false);
-  const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [showDemo, setShowDemo] = useState(false);
+  const [copied, setCopied] = useState('');
 
-  const performLogin = async (loginEmail: string, loginPass: string, fallbackRedirect = '/dispatch') => {
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowDemo(false); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, []);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setLoading(true);
-    setError(null);
+    setError('');
     try {
-      const res = await fetchApi<{ token?: string; user?: any; redirect?: string }>('/api/auth/login', {
+      const res = await fetchApi<{ token: string; user: UserSession }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: loginEmail, password: loginPass })
+        body: JSON.stringify({ email: email.trim().toLowerCase(), password })
       });
-
-      if (res?.token && typeof window !== 'undefined') {
-        localStorage.setItem('auth_token', res.token);
+      if (!res?.token || !res.user?.userId || !res.user?.expiresAt) {
+        throw new Error('The authentication service did not return a valid session.');
       }
-      if (res?.user && typeof window !== 'undefined') {
-        localStorage.setItem('user_profile', JSON.stringify(res.user));
-      }
-
-      const resolvedRole = res?.user?.role || '';
-      if (resolvedRole === 'FH_APPROVER' || resolvedRole === 'UH_APPROVER') {
-        router.push('/approvals');
-        return;
-      }
-      router.push(res?.redirect || fallbackRedirect);
+      login(res.user, res.token);
+      router.replace(homeForRole(res.user.role));
     } catch (err: any) {
-      const matchedPreset = DEMO_CREDENTIALS.find(
-        (c) => c.email.toLowerCase() === loginEmail.trim().toLowerCase() && c.pass === loginPass
-      );
-      if (matchedPreset && typeof window !== 'undefined') {
-        localStorage.setItem(
-          'user_profile',
-          JSON.stringify({
-            name: matchedPreset.title,
-            email: matchedPreset.email,
-            role: matchedPreset.role
-          })
-        );
-        router.push(matchedPreset.redirect);
-        return;
-      }
-      setError(err.message || 'Invalid email or password');
+      setError(err?.message || 'Unable to sign in. Try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await performLogin(email, password);
-  };
-
-  const handleSelectPreset = (cred: DemoCredential) => {
-    setEmail(cred.email);
-    setPassword(cred.pass);
-    setShowDemoModal(false);
-  };
-
-  const handleCopy = (e: React.MouseEvent, cred: DemoCredential) => {
-    e.stopPropagation();
-    navigator.clipboard?.writeText(`${cred.email} / ${cred.pass}`);
-    setCopiedEmail(cred.email);
-    setTimeout(() => setCopiedEmail(null), 1500);
-  };
-
   return (
-    <div className="min-h-screen bg-[#F5F7FA] flex flex-col items-center justify-center p-4 relative">
-      {/* Main Clean Login Card (No Credentials Exposed on Screen) */}
-      <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 shadow-sm space-y-6">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm">
-            <Car className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-black text-slate-900">SmartDrive</h1>
-              <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-600 text-[10px] font-extrabold uppercase tracking-wider">
-                Enterprise
-              </span>
+    <main className="login-page">
+      <section className="login-shell">
+        <div className="login-visual">
+          <div className="login-visual-overlay" />
+          <div className="login-visual-content">
+            <div className="visual-brand"><span><CarFront size={25} /></span> SmartDrive</div>
+            <div className="visual-copy">
+              <p className="visual-kicker">GRASIM CELLULOSIC DIVISION</p>
+              <h1>Every journey.<br />Better connected.</h1>
+              <p>One place to request your plant transport, track approvals and get moving.</p>
             </div>
-            <p className="text-xs text-slate-500">Gujarat Industrial Mobility & Transit Portal</p>
+            <div className="visual-features">
+              <div><CalendarCheck2 /><span>Easy booking</span></div>
+              <div><ShieldCheck /><span>Approval tracking</span></div>
+              <div><Route /><span>Fleet coordination</span></div>
+            </div>
           </div>
         </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
-            {error}
+        <div className="login-panel">
+          <div className="login-brand-row"><ClientBrand /><PartnerBrand /></div>
+          <div className="login-welcome">
+            <h2>Welcome to SmartDrive</h2>
+            <p>Sign in with your corporate account to continue.</p>
           </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          <div>
-            <label className="block font-bold text-slate-700 mb-1.5">Corporate Email</label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@company.com"
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-semibold focus:outline-none focus:border-blue-500"
-              />
-            </div>
+          {error && <div role="alert" className="login-error">{error}</div>}
+          <form onSubmit={handleSubmit} className="login-form">
+            <label htmlFor="email">Corporate email</label>
+            <div className="login-input"><Mail size={19} /><input id="email" type="email" required autoComplete="username" placeholder="name@company.com" value={email} onChange={e => setEmail(e.target.value)} /></div>
+            <label htmlFor="password">Password</label>
+            <div className="login-input"><LockKeyhole size={19} /><input id="password" type={showPassword ? 'text' : 'password'} required autoComplete="current-password" placeholder="Enter your password" value={password} onChange={e => setPassword(e.target.value)} /><button className="password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div>
+            <button type="submit" disabled={loading} className="login-submit">{loading ? 'Signing in…' : 'Sign in to portal'} <ArrowRight size={19} /></button>
+          </form>
+          <div className="login-secondary">
+            {SHOW_DEMO && (
+              <button type="button" onClick={() => setShowDemo(true)} className="demo-trigger"><KeyRound size={18} /><span><strong>Demo Access Credentials</strong><small>Choose an employee or staff account</small></span><ChevronRight size={18} /></button>
+            )}
+            <a href="/driver" className="driver-link"><CarFront size={17} /> Driver sign in <ArrowRight size={15} /></a>
           </div>
-
-          <div>
-            <label className="block font-bold text-slate-700 mb-1.5">Password</label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5" />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-semibold focus:outline-none focus:border-blue-500"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-xl bg-blue-600 text-white text-sm font-black shadow-sm hover:bg-blue-700 disabled:opacity-50 transition flex items-center justify-center gap-2"
-          >
-            {loading ? 'Authenticating...' : 'Sign In to Portal'}
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </form>
-
-        <div className="pt-3 border-t border-slate-100 text-center">
-          <a
-            href="/driver"
-            className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700 hover:text-emerald-800"
-          >
-            <Car className="w-3.5 h-3.5" />
-            Driver App Login →
-          </a>
+          <div className="login-footer"><ShieldCheck size={15} /> Corporate mobility portal</div>
         </div>
-      </div>
-
-      {/* Bottom-Right Floating "?" Circular Button */}
-      <button
-        type="button"
-        onClick={() => setShowDemoModal(true)}
-        title="View Demo Credentials"
-        aria-label="Demo Credentials Help"
-        className="fixed bottom-6 right-6 z-40 w-12 h-12 rounded-full bg-blue-600 text-white shadow-lg hover:bg-blue-700 hover:scale-105 active:scale-95 transition flex items-center justify-center border-2 border-white"
-      >
-        <HelpCircle className="w-6 h-6" />
-      </button>
-
-      {/* Demo Credentials Modal Popup */}
-      {showDemoModal && (
-        <div
-          onClick={() => setShowDemoModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl p-6 shadow-2xl space-y-4 max-h-[85vh] flex flex-col"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
-                  <KeyRound className="w-4 h-4" />
-                </div>
-                <div>
-                  <h2 className="text-base font-black text-slate-900">Demo Access Credentials</h2>
-                  <p className="text-xs text-slate-500">Click any role below to auto-fill login details</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDemoModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      </section>
+      {showDemo && (
+        <div className="dialog-backdrop" onClick={() => setShowDemo(false)}>
+          <section className="demo-dialog" role="dialog" aria-modal="true" aria-labelledby="demo-heading" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-4">
+              <div><h2 id="demo-heading" className="text-xl font-extrabold text-slate-900">Demo Access Credentials</h2><p className="text-sm text-slate-500 mt-1">Choose an account to fill the sign-in form. Sandbox access only.</p></div>
+              <button type="button" aria-label="Close demo credentials" onClick={() => setShowDemo(false)} className="p-2 rounded-lg hover:bg-slate-100"><X size={20} /></button>
             </div>
-
-            <div className="overflow-y-auto space-y-2.5 pr-1">
-              {DEMO_CREDENTIALS.map((cred) => (
-                <div
-                  key={cred.email}
-                  onClick={() => handleSelectPreset(cred)}
-                  className="p-3.5 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/40 cursor-pointer transition flex items-center justify-between gap-3 group"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-black text-slate-900 group-hover:text-blue-700">
-                        {cred.title}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                        {cred.badge}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-600">
-                      <span>
-                        <strong className="text-slate-400 font-sans">User:</strong> {cred.email}
-                      </span>
-                      <span>
-                        <strong className="text-slate-400 font-sans">Pass:</strong> {cred.pass}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => handleCopy(e, cred)}
-                      title="Copy credentials"
-                      className="p-2 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-blue-600 hover:border-blue-300 transition"
-                    >
-                      {copiedEmail === cred.email ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    <span className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold group-hover:bg-blue-700">
-                      Use
-                    </span>
-                  </div>
+            <div className="demo-list">
+              {DEMO_CREDENTIALS.map((cred, i) => (
+                <div key={cred.email} className={`demo-entry ${i === 0 ? 'demo-featured' : ''}`}>
+                  <button type="button" className="demo-select" onClick={() => { setEmail(cred.email); setPassword(cred.pass); setError(''); setShowDemo(false); }}>
+                    <strong>{cred.title}</strong><small>{cred.description}</small>
+                    <span className="demo-credential">{cred.email} <span> / </span> {cred.pass}</span>
+                  </button>
+                  <button type="button" title="Copy credentials" aria-label={'Copy ' + cred.title + ' credentials'} className="demo-copy" onClick={async () => {
+                    try { await navigator.clipboard.writeText(cred.email + '\n' + cred.pass); setCopied(cred.email); setTimeout(() => setCopied(''), 1500); } catch { setCopied(''); }
+                  }}>{copied === cred.email ? <Check size={17} /> : <Copy size={17} />}</button>
                 </div>
               ))}
             </div>
-          </div>
+          </section>
         </div>
       )}
-    </div>
+    </main>
   );
 }
