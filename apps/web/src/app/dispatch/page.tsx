@@ -9,6 +9,10 @@ import type { Booking, Vehicle, Driver, BookingPassenger } from '@plant-transit/
 import { Users, X } from 'lucide-react';
 
 type DispatchBooking = Booking & {
+  pool_route_key?: string | null;
+  shared_trip_id?: string | null;
+  trip_type?: string | null;
+  is_outstation?: boolean | null;
   admin_hr_approval_status?: string | null;
   fh_remarks?: string | null;
   uh_remarks?: string | null;
@@ -57,7 +61,33 @@ export default function DispatchPage() {
   const [viewingRequestForm, setViewingRequestForm] = useState<any | null>(null);
 
   // Assignment Modal State
-  const [assigningBooking, setAssigningBooking] = useState<Booking | null>(null);
+  const [assigningBooking, setAssigningBooking] = useState<DispatchBooking | null>(null);
+  const [poolCandidates,setPoolCandidates]=useState<DispatchBooking[]>([]);
+  const [poolIds,setPoolIds]=useState<string[]>([]);
+  const [routeReviewed,setRouteReviewed]=useState(false);
+  const [routeNotes,setRouteNotes]=useState('');
+  const [localAreas,setLocalAreas]=useState<any[]>([]);
+  const [areaName,setAreaName]=useState('');
+  const [corridor,setCorridor]=useState('BHARUCH_CITY');
+  const [areaMessage,setAreaMessage]=useState('');
+  const [areaKind,setAreaKind]=useState<'LOCAL'|'PLANT'>('LOCAL');
+  const canManageAreas=session?.role==='FH_HR_ADMIN'||session?.role==='FLEET_ADMIN';
+  const refreshAreas=async()=>{
+    try { const r=await fetchApi<{areas:any[]}>('/api/local-areas');setLocalAreas(r.areas||[]); }
+    catch(e:any){setAreaMessage(e.message||'Localities unavailable.');}
+  };
+  useEffect(()=>{if(canManageAreas)void refreshAreas();},[canManageAreas]);
+  const saveArea=async(e:React.FormEvent)=>{
+    e.preventDefault();
+    try{
+      await fetchApi('/api/local-areas',{method:'POST',body:JSON.stringify({area_name:areaName,kind:areaKind,corridor})});
+      setAreaName('');setAreaMessage('Locality added.');await refreshAreas();
+    }catch(e:any){setAreaMessage(e.message||'Unable to save locality.');}
+  };
+  const toggleArea=async(a:any)=>{
+    try{await fetchApi('/api/local-areas',{method:'PATCH',body:JSON.stringify({id:a.id,is_active:!a.is_active})});await refreshAreas();}
+    catch(e:any){setAreaMessage(e.message||'Unable to update locality.');}
+  };
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
   const [selectedDriverId, setSelectedDriverId] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -80,8 +110,8 @@ export default function DispatchPage() {
       setLoading(true);
       const [bookingsRes, vehiclesRes, driversRes] = await Promise.all([
         fetchApi<{ success: boolean; bookings: DispatchBooking[] }>('/api/bookings'),
-        fetchApi<{ success: boolean; vehicles: Vehicle[] }>('/api/fleet/vehicles'),
-        fetchApi<{ success: boolean; drivers: Driver[] }>('/api/drivers?site_id=11111111-1111-1111-1111-111111111111'),
+        fetchApi<{ success: boolean; vehicles: Vehicle[] }>('/api/fleet/vehicles?site_id='+encodeURIComponent(session?.siteId||'')),
+        fetchApi<{ success: boolean; drivers: Driver[] }>('/api/drivers?site_id='+encodeURIComponent(session?.siteId||'')),
       ]);
 
       setBookings(bookingsRes.bookings || []);
@@ -105,9 +135,9 @@ export default function DispatchPage() {
       return false;
     }
     const isOut = Boolean(
-      b.is_outstation ||
+      (typeof b.is_outstation === 'boolean' ? b.is_outstation : (b.is_outstation ||
       (b.destination_location && !String(b.destination_location).toLowerCase().includes('bharuch')) ||
-      (b.drop_location && !String(b.drop_location).toLowerCase().includes('bharuch'))
+      (b.drop_location && !String(b.drop_location).toLowerCase().includes('bharuch'))))
     );
     if (!isOut) return true;
     return b.fh_approval_status === 'APPROVED' && b.uh_approval_status === 'APPROVED';
@@ -147,15 +177,51 @@ export default function DispatchPage() {
     loadData();
   }, []);
 
-  const openAssignModal = (b: Booking) => {
-    setAssigningBooking(b);
-    setSelectedVehicleId(b.allotted_vehicle_id || (vehicles.length > 0 ? vehicles[0].id : ''));
-    setSelectedDriverId(b.allotted_driver_id || (drivers.length > 0 ? drivers[0].id : ''));
+  const passengerSeats=(v:Vehicle)=>Math.max(0,Number(v.seat_capacity)-1);
+  const timeMs=(b:DispatchBooking)=>Date.parse(b.scheduled_start_time);
+  const dayIST=(b:DispatchBooking)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(b.scheduled_start_time));
+  const activeOther=(ids:string[])=>bookings.filter(x=>!ids.includes(x.id) && ['DISPATCHED','IN_PROGRESS','APPROVED'].includes(x.status));
+  const suggestedAssets=(selected:DispatchBooking[])=>{
+    const ids=selected.map(x=>x.id);
+    const pax=selected.reduce((a,b)=>a+Number(b.passenger_count),0);
+    const start=Math.min(...selected.map(timeMs)),end=Math.max(...selected.map(b=>Date.parse(b.scheduled_end_time)));
+    const conflicts=activeOther(ids).filter(x=>['DISPATCHED','IN_PROGRESS'].includes(x.status)||
+      (Date.parse(x.scheduled_start_time)<end+1800000 && Date.parse(x.scheduled_end_time)>start-1800000));
+    const fleet=vehicles.filter(v=>v.site_id===session?.siteId && ['ACTIVE','AVAILABLE'].includes(v.status) && passengerSeats(v)>=pax&&!conflicts.some(x=>x.allotted_vehicle_id===v.id))
+      .sort((a,b)=>passengerSeats(a)-passengerSeats(b)||a.registration_number.localeCompare(b.registration_number));
+    const pool=drivers.filter(d=>d.site_id===session?.siteId && d.is_active && d.duty_status==='AVAILABLE'&&!conflicts.some(x=>x.allotted_driver_id===d.id));
+    return {fleet,pool,pax};
   };
+  const selectPool=(selected:DispatchBooking[])=>{
+    setPoolIds(selected.map(x=>x.id));
+    setRouteReviewed(false);
+    const {fleet,pool}=suggestedAssets(selected);
+    const v=fleet[0],d=pool.find(x=>x.id===v?.default_driver_id)||pool[0];
+    setSelectedVehicleId(v?.id||'');setSelectedDriverId(d?.id||'');
+  };
+  const openAssignModal=(b:DispatchBooking)=>{
+    setAssigningBooking(b);setRouteNotes('');
+    const candidates=(b.booking_type==='SHARED' && b.trip_type==='One Way Trip'&&b.pool_route_key)?
+      bookings.filter(x=>x.id!==b.id && x.site_id===b.site_id && x.booking_type==='SHARED' && x.trip_type==='One Way Trip' &&
+        x.pool_route_key===b.pool_route_key && x.status==='APPROVED' && x.admin_hr_approval_status==='APPROVED' && !x.shared_trip_id &&
+        !x.allotted_vehicle_id && !x.allotted_driver_id && Number.isFinite(timeMs(x)) &&
+        Math.abs(timeMs(x)-timeMs(b))<=3600000 && dayIST(x)===dayIST(b))
+      .sort((x,y)=>timeMs(x)-timeMs(y)):[];
+    setPoolCandidates(candidates);
+    const selected=[b];
+    for(const x of candidates){
+      const test=[...selected,x], times=test.map(timeMs);
+      if(Math.max(...times)-Math.min(...times)<=3600000 && suggestedAssets(test).fleet.length)selected.push(x);
+    }
+    selectPool(selected);
+  };
+  const currentPool=assigningBooking?[assigningBooking,...poolCandidates.filter(x=>poolIds.includes(x.id))]:[];
+  const currentAssets=currentPool.length?suggestedAssets(currentPool):{fleet:[],pool:[],pax:0};
 
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!assigningBooking || !selectedVehicleId || !selectedDriverId) return;
+    if(currentPool.length>1 && (!routeReviewed||!routeNotes.trim())){alert('Review the common route and enter stop sequence / detour notes.');return;}
 
     try {
       setSubmitting(true);
@@ -165,10 +231,11 @@ export default function DispatchPage() {
           vehicle_id: selectedVehicleId,
           driver_id: selectedDriverId,
           status: 'DISPATCHED',
+          booking_ids:poolIds, route_reviewed:routeReviewed, route_notes:routeNotes,
         }),
       });
 
-      alert(`Booking ${assigningBooking.booking_reference} successfully dispatched!`);
+      alert(`${poolIds.length} booking(s) successfully dispatched.`);
       setAssigningBooking(null);
       await loadData();
     } catch (err: any) {
@@ -232,8 +299,8 @@ export default function DispatchPage() {
 
   const isOutstationReq = (b: any) =>
     Boolean(
-      b.is_outstation ||
-      (b.destination_location && !String(b.destination_location).toLowerCase().includes('bharuch'))
+      (typeof b.is_outstation === 'boolean' ? b.is_outstation : (b.is_outstation ||
+      (b.destination_location && !String(b.destination_location).toLowerCase().includes('bharuch'))))
     );
 
   const isReadyOrActiveForDispatch = (b: any) => {
@@ -259,6 +326,19 @@ export default function DispatchPage() {
   return (
     <div className="min-h-screen bg-slate-50 px-6 pb-6 md:px-10 md:pb-10">
       <AppNavbar />
+      {canManageAreas&&<details className="my-4 rounded-xl border border-slate-200 bg-white p-4">
+        <summary className="font-bold text-slate-800 cursor-pointer">Approved Local Area Master</summary>
+        <p className="my-2 text-xs text-slate-500">Approve Bharuch city / surrounding localities only. Corridor codes suggest groups; controllers must review actual route and detours.</p>
+        <form onSubmit={saveArea} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <input required maxLength={80} value={areaName} onChange={e=>setAreaName(e.target.value)} placeholder="Approved locality name" className="border rounded-lg p-2 text-sm"/>
+          <select value={areaKind} onChange={e=>setAreaKind(e.target.value as 'LOCAL'|'PLANT')} className="border rounded-lg p-2 text-sm"><option value="LOCAL">Locality</option><option value="PLANT">Plant gate</option></select>
+          <input required value={corridor} onChange={e=>setCorridor(e.target.value)} placeholder="Corridor code" className="border rounded-lg p-2 text-sm"/>
+          <button className="bg-blue-600 text-white rounded-lg p-2 text-sm" type="submit">Add approved area</button>
+        </form>
+        <p className="text-xs mt-2" role="status">{areaMessage}</p>
+        <div className="flex flex-wrap gap-2 mt-2">{localAreas.map(a=><button type="button" key={a.id} onClick={()=>toggleArea(a)} className={'border rounded-lg px-2 py-1 text-xs '+(a.is_active?'bg-emerald-50':'bg-slate-100')}>{a.area_name} · {a.is_active?'Active (disable)':'Disabled (enable)'}</button>)}</div>
+      </details>}
+
       <div className="max-w-7xl mx-auto space-y-8">
         
         {/* Navigation & Header */}
@@ -397,7 +477,7 @@ export default function DispatchPage() {
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-slate-400">{b.booking_type} • {b.target_category}</div>
+                        <div className="text-xs text-slate-400">{b.booking_type} • {b.target_category}</div>{b.shared_trip_id&&<div className="mt-1 text-[10px] text-blue-700 font-mono">Trip {b.shared_trip_id.slice(0,8)}</div>}
                       </td>
                       <td className="py-3 px-4 text-xs">
                         <div className="font-medium text-slate-800">{b.origin_location} → {b.destination_location}</div>
@@ -550,14 +630,14 @@ export default function DispatchPage() {
       {/* Driver & Vehicle Allotment Modal */}
       {assigningBooking && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+          <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="text-base font-semibold text-white">
+                <h3 className="text-base font-semibold text-slate-900">
                   Assign Ride Assets: {assigningBooking.booking_reference}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Required: {assigningBooking.target_category} • {assigningBooking.passenger_count} Passenger(s)
+                  {currentPool.length} booking(s) • {currentAssets.pax} passenger(s)
                 </p>
               </div>
               <button
@@ -570,6 +650,28 @@ export default function DispatchPage() {
             </div>
 
             <form onSubmit={handleAssignSubmit} className="space-y-4">
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 space-y-2 text-xs text-slate-800">
+                <div className="font-bold">Compatible requests — maximum 60 minutes</div>
+                <div>{assigningBooking.booking_reference}: {assigningBooking.origin_location} → {assigningBooking.destination_location}</div>
+                {poolCandidates.length===0&&<div>No other compatible shared request in the loaded queue.</div>}
+                {poolCandidates.map(x=><label key={x.id} className="flex items-start gap-2">
+                  <input type="checkbox" checked={poolIds.includes(x.id)} onChange={e=>{
+                    const selected=[assigningBooking,...poolCandidates.filter(y=>y.id===x.id?e.target.checked:poolIds.includes(y.id))];
+                    const times=selected.map(timeMs);
+                    if(Math.max(...times)-Math.min(...times)>3600000){alert('All pickups must fit the same 60-minute window.');return;}
+                    selectPool(selected);
+                  }}/>
+                  <span>{x.booking_reference} · {x.passenger_count} passenger(s) · {new Date(x.scheduled_start_time).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})} · {x.origin_location} → {x.destination_location}</span>
+                </label>)}
+                <div className="font-bold">{currentAssets.pax} passengers · {currentAssets.fleet[0]?('Recommended: '+currentAssets.fleet[0].registration_number+' ('+passengerSeats(currentAssets.fleet[0])+' passenger seats)'):'No available vehicle fits this selection'}</div>
+                {currentPool.length>1&&<>
+                  <label className="block font-semibold">Controller stop order / route notes
+                    <textarea required value={routeNotes} onChange={e=>setRouteNotes(e.target.value)} maxLength={2000} className="block w-full border rounded-md p-2 bg-white" placeholder="Confirm actual stop order, compatible pickup times and reasonable detours"/>
+                  </label>
+                  <label className="flex gap-2 items-center"><input type="checkbox" required checked={routeReviewed} onChange={e=>setRouteReviewed(e.target.checked)}/> I reviewed the actual route and pickup times.</label>
+                </>}
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
                   Select Vehicle
@@ -582,16 +684,16 @@ export default function DispatchPage() {
                       setSelectedVehicleId(vId);
                       // Auto-preload permanent assigned driver
                       const matched = vehicles.find((v: any) => v.id === vId);
-                      if (matched?.default_driver_id) {
+                      if (matched?.default_driver_id && currentAssets.pool.some(d=>d.id===matched.default_driver_id)) {
                         setSelectedDriverId(matched.default_driver_id);
                       }
                     }}
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
                   <option className="text-smart-navy bg-white py-1.5 font-medium" value="">-- Choose Vehicle --</option>
-                  {vehicles.map((v) => (
+                  {currentAssets.fleet.map((v) => (
                     <option className="text-smart-navy bg-white py-1.5 font-medium" key={v.id} value={v.id}>
-                      {v.registration_number} ({v.model}) - {v.seat_capacity} seats [{v.status}]
+                      {v.registration_number} ({v.model}) - {passengerSeats(v)} passenger seats [{v.status}]
                     </option>
                   ))}
                 </select>
@@ -608,7 +710,7 @@ export default function DispatchPage() {
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
                   <option className="text-smart-navy bg-white py-1.5 font-medium" value="">-- Choose Driver --</option>
-                  {drivers.map((d) => (
+                  {currentAssets.pool.map((d) => (
                     <option className="text-smart-navy bg-white py-1.5 font-medium" key={d.id} value={d.id}>
                       {d.name} ({d.mobile_number}) - [{d.duty_status}]
                     </option>

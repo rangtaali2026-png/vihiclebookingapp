@@ -202,9 +202,9 @@ export default function ExecutiveApprovalsPage() {
 
     const outstationList = bookings.filter((b) => {
       const isOut =
-        b.is_outstation ||
+        (typeof b.is_outstation === 'boolean' ? b.is_outstation : (b.is_outstation ||
         (b.destination_location && !String(b.destination_location).toLowerCase().includes('bharuch')) ||
-        (b.drop_location && !String(b.drop_location).toLowerCase().includes('bharuch'));
+        (b.drop_location && !String(b.drop_location).toLowerCase().includes('bharuch'))));
       if (!isOut) return false;
 
       if (approverStage === 'FH' && b.assigned_fh_approver_email && currentUserEmail) {

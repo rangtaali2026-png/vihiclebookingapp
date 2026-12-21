@@ -69,6 +69,12 @@ function getSupabase(env: Env) {
   return createClient(url, key);
 }
 
+function smartdriveAdmin(env: Env) {
+  const key = (env as any).SUPABASE_SERVICE_ROLE_KEY;
+  if (!env.SUPABASE_URL || !key) throw new Error('SmartDrive requires the server-side service-role key.');
+  return createClient(env.SUPABASE_URL, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+
 // Helper function to dispatch SMS / WhatsApp notification and log
 async function sendDispatchNotification(
   supabase: any,
@@ -246,142 +252,94 @@ export default {
         return jsonResponse({ success: true, drivers: data }, 200, corsHeaders);
       }
 
-      // PATCH /api/dispatch/:id/assign
+      // Approved locality master (site-scoped).
+      if (path === '/api/local-areas' && ['GET','POST','PATCH'].includes(request.method)) {
+        const actor = await verifiedCorporateUser(request, env);
+        if (!actor) return jsonResponse({ error: 'Please sign in.' }, 401, corsHeaders);
+        const role = corporateRole(actor);
+        const site = actor.app_metadata?.site_id;
+        if (!role || role === 'DRIVER' || typeof site !== 'string' || !site) return jsonResponse({ error: 'Plant access required.' }, 403, corsHeaders);
+        const admin = smartdriveAdmin(env);
+        const { data: member, error: memberError } = await admin.from('site_users').select('is_active').eq('site_id',site).eq('user_id',actor.id).maybeSingle();
+        if (memberError || member?.is_active === false) return jsonResponse({ error: 'Plant membership unavailable or inactive.' }, 403, corsHeaders);
+        if (request.method === 'GET') {
+          let q = admin.from('smartdrive_local_areas').select('id,area_name,kind,corridor,is_active').eq('site_id',site).order('area_name');
+          if (!['FH_HR_ADMIN','FLEET_ADMIN'].includes(role)) q=q.eq('is_active',true);
+          const { data,error }=await q;
+          if (error) throw error;
+          return jsonResponse({ areas:data || [] },200,corsHeaders);
+        }
+        if (!['FH_HR_ADMIN','FLEET_ADMIN'].includes(role)) return jsonResponse({error:'Locality administrator required.'},403,corsHeaders);
+        const body=await request.json() as any;
+        if (request.method==='PATCH') {
+          if (typeof body.id!=='string' || typeof body.is_active!=='boolean') return jsonResponse({error:'Invalid locality update.'},400,corsHeaders);
+          const {data,error}=await admin.from('smartdrive_local_areas').update({is_active:body.is_active}).eq('id',body.id).eq('site_id',site).select('id').maybeSingle();
+          if(error) throw error;
+          if(!data) return jsonResponse({error:'Locality not found.'},404,corsHeaders);
+          return jsonResponse({success:true},200,corsHeaders);
+        }
+        const name=String(body.area_name||'').trim();
+        const corridor=String(body.corridor||'').trim().toUpperCase();
+        if(!name || name.length>80 || !/^[A-Z0-9_-]{1,40}$/.test(corridor) || !['PLANT','LOCAL'].includes(body.kind))
+          return jsonResponse({error:'Enter an approved locality, type and corridor code.'},400,corsHeaders);
+        const {data,error}=await admin.from('smartdrive_local_areas').insert({site_id:site,area_name:name,kind:body.kind,corridor}).select().single();
+        if(error) return jsonResponse({error:error.message},409,corsHeaders);
+        return jsonResponse({area:data},201,corsHeaders);
+      }
+
+      // PATCH /api/dispatch/:id/assign (atomic single or pooled trip).
       if (request.method === 'PATCH' && path.startsWith('/api/dispatch/') && path.endsWith('/assign')) {
-        const bookingId = path.split('/')[3];
-        const body = await request.json() as { vehicle_id: string; driver_id: string; status?: string };
-        const { vehicle_id, driver_id, status = 'DISPATCHED' } = body;
-
-        if (!vehicle_id || !driver_id) {
-          return jsonResponse({ error: 'vehicle_id and driver_id are required' }, 400, corsHeaders);
-        }
-
-        const dispatcher = await verifiedCorporateUser(request, env);
-        if (!dispatcher) return jsonResponse({ error: 'Please sign in to continue.' }, 401, corsHeaders);
-        const role = corporateRole(dispatcher);
-        const siteId = dispatcher.app_metadata?.site_id;
-        if (!role || !['DISPATCHER', 'FH_HR_ADMIN', 'FLEET_ADMIN'].includes(role) ||
-            typeof siteId !== 'string' || !siteId) {
-          return jsonResponse({ error: 'Plant dispatch access required.' }, 403, corsHeaders);
-        }
-        if (status !== 'DISPATCHED') return jsonResponse({ error: 'Invalid dispatch status.' }, 400, corsHeaders);
-        const { data: existing, error: existingError } = await supabase.from('bookings')
-          .select('*').eq('id', bookingId).eq('site_id', siteId).maybeSingle();
-        if (existingError) return jsonResponse({ error: 'Could not verify booking.' }, 500, corsHeaders);
-        if (!existing) return jsonResponse({ error: 'Booking not found.' }, 404, corsHeaders);
-        const outstation = Boolean(existing.is_outstation ||
-          (existing.destination_location && !String(existing.destination_location).toLowerCase().includes('bharuch')));
-        if (existing.status !== 'APPROVED' ||
-            existing.admin_hr_approval_status !== 'APPROVED' ||
-            (outstation && (existing.fh_approval_status !== 'APPROVED' || existing.uh_approval_status !== 'APPROVED'))) {
-          return jsonResponse({ error: 'Complete all required approvals before dispatch.' }, 409, corsHeaders);
-        }
-        const [vehicleCheck, driverCheck] = await Promise.all([
-          supabase.from('vehicles').select('id').eq('id', vehicle_id).eq('site_id', siteId).maybeSingle(),
-          supabase.from('drivers').select('id').eq('id', driver_id).eq('site_id', siteId).maybeSingle()
-        ]);
-        if (vehicleCheck.error || driverCheck.error || !vehicleCheck.data || !driverCheck.data) {
-          return jsonResponse({ error: 'Select vehicle and driver from this plant.' }, 400, corsHeaders);
-        }
-
-        // Update booking allotment
-        const { data: updatedBooking, error: bookingErr } = await supabase
-          .from('bookings')
-          .update({
-            allotted_vehicle_id: vehicle_id,
-            allotted_driver_id: driver_id,
-            status: status,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', bookingId)
-          .eq('site_id', siteId)
-          .eq('status', 'APPROVED')
-          .eq('admin_hr_approval_status', 'APPROVED')
-          .eq('updated_at', existing.updated_at)
-          .select()
-          .maybeSingle();
-
-        if (bookingErr) throw bookingErr;
-        if (!updatedBooking) return jsonResponse({ error: 'Booking changed. Refresh and try again.' }, 409, corsHeaders);
-
-        // Mark driver and vehicle as ON_TRIP if dispatched
-        if (status === 'DISPATCHED') {
-          await supabase.from('drivers').update({ duty_status: 'ON_TRIP' }).eq('id', driver_id);
-          await supabase.from('vehicles')/* vehicle status remains ACTIVE during trip */.update({ updated_at: new Date().toISOString() }).eq('id', vehicle_id);
-        }
-
-        // Fetch trip details for real-time passenger notification
-        const { data: fullBooking } = await supabase
-          .from('bookings')
+        const actor=await verifiedCorporateUser(request,env);
+        if(!actor) return jsonResponse({error:'Please sign in.'},401,corsHeaders);
+        const role=corporateRole(actor), site=actor.app_metadata?.site_id;
+        if(!role || !['FH_HR_ADMIN','DISPATCHER','FLEET_ADMIN'].includes(role) || typeof site!=='string' || !site)
+          return jsonResponse({error:'Plant dispatch access required.'},403,corsHeaders);
+        const bookingId=path.split('/')[3];
+        const body=await request.json() as any;
+        const ids=Array.isArray(body.booking_ids)?body.booking_ids:[bookingId];
+        if(!ids.includes(bookingId) || !ids.length || ids.length>52 || ids.some((x:any)=>typeof x!=='string') ||
+           !body.vehicle_id || !body.driver_id || (body.status && body.status!=='DISPATCHED'))
+          return jsonResponse({error:'Invalid dispatch selection.'},400,corsHeaders);
+        const admin=smartdriveAdmin(env);
+        const {data:tripId,error}=await admin.rpc('smartdrive_confirm_dispatch',{
+          p_site_id:site,p_actor_id:actor.id,p_booking_ids:ids,p_vehicle_id:body.vehicle_id,p_driver_id:body.driver_id,
+          p_route_reviewed:body.route_reviewed===true,p_route_notes:String(body.route_notes||'').trim().slice(0,2000)||null
+        });
+        if(error) return jsonResponse({error:error.message},409,corsHeaders);
+        // Dispatch is already committed; notification failures must never cause a duplicate retry.
+        const {data:rows,error:readError}=await admin.from('bookings')
           .select('*, booking_passengers(*), vehicles!bookings_allotted_vehicle_id_fkey(*), drivers!bookings_allotted_driver_id_fkey(*)')
-          .eq('id', bookingId)
-          .single();
-
-        if (fullBooking && fullBooking.booking_passengers?.length > 0) {
-          const vObj = fullBooking.vehicles || { id: vehicle_id, registration_number: 'Assigned', model: 'Plant Vehicle' };
-          const dObj = fullBooking.drivers || { name: 'Assigned Driver', mobile_number: 'N/A' };
-
-          if (env.NOTIFICATION_QUEUE) {
-            await env.NOTIFICATION_QUEUE.send({
-              booking: fullBooking,
-              vehicle: vObj,
-              driver: dObj,
-              passengers: fullBooking.booking_passengers
+          .eq('site_id',site).eq('shared_trip_id',tripId);
+        if(readError) console.error('Committed trip notification lookup failed',tripId,readError.message);
+        for(const row of rows||[]) {
+          try {
+            if(env.NOTIFICATION_QUEUE && row.booking_passengers?.length) await env.NOTIFICATION_QUEUE.send({
+              booking:row,vehicle:row.vehicles,driver:row.drivers,passengers:row.booking_passengers
             });
-          } else {
-            // Direct execution fallback
-            await sendDispatchNotification(supabase, env, fullBooking, vObj, dObj, fullBooking.booking_passengers);
-          }
+          } catch(err) { console.error('Committed trip notification enqueue failed',tripId); }
         }
-
-
-        return jsonResponse({
-          success: true,
-          booking: updatedBooking,
-          message: `Booking successfully assigned and marked as ${status}.`
-        }, 200, corsHeaders);
+        return jsonResponse({success:true,trip_id:tripId,booking:rows?.find((r:any)=>r.id===bookingId),message:'Dispatch confirmed.'},200,corsHeaders);
       }
 
       // PATCH /api/dispatch/:id/complete
-      if (request.method === 'PATCH' && path.startsWith('/api/dispatch/') && path.endsWith('/complete')) {
-        const bookingId = path.split('/')[3];
-
-        const { data: booking, error: fetchErr } = await supabase
-          .from('bookings')
-          .select('id, allotted_vehicle_id, allotted_driver_id')
-          .eq('id', bookingId)
-          .single();
-
-        if (fetchErr || !booking) {
-          return jsonResponse({ error: 'Booking not found' }, 404, corsHeaders);
+      if(request.method==='PATCH' && path.startsWith('/api/dispatch/') && path.endsWith('/complete')) {
+        const actor=await verifiedCorporateUser(request,env);
+        if(!actor) return jsonResponse({error:'Please sign in.'},401,corsHeaders);
+        const role=corporateRole(actor),site=actor.app_metadata?.site_id;
+        if(!role || !['FH_HR_ADMIN','DISPATCHER','FLEET_ADMIN'].includes(role) || typeof site!=='string' || !site)
+          return jsonResponse({error:'Plant dispatch access required.'},403,corsHeaders);
+        const admin=smartdriveAdmin(env);
+        const {data:member,error:memberError}=await admin.from('site_users').select('is_active').eq('site_id',site).eq('user_id',actor.id).maybeSingle();
+        if(memberError || member?.is_active===false) return jsonResponse({error:'Inactive or unverifiable plant account.'},403,corsHeaders);
+        const {data:booking,error}=await admin.from('bookings').update({status:'COMPLETED',updated_at:new Date().toISOString()})
+          .eq('id',path.split('/')[3]).eq('site_id',site).eq('status','DISPATCHED').select().maybeSingle();
+        if(error) throw error;
+        if(!booking) return jsonResponse({error:'Dispatched booking not found.'},409,corsHeaders);
+        if(!booking.shared_trip_id && booking.allotted_driver_id) {
+          // Legacy single trip; database guard prevents premature release.
+          await admin.from('drivers').update({duty_status:'AVAILABLE'}).eq('id',booking.allotted_driver_id).eq('site_id',site).eq('duty_status','ON_TRIP');
         }
-
-        // Complete booking
-        const { data: updatedBooking, error: updateErr } = await supabase
-          .from('bookings')
-          .update({
-            status: 'COMPLETED',
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', bookingId)
-          .select()
-          .single();
-
-        if (updateErr) throw updateErr;
-
-        // Free vehicle and driver back to AVAILABLE
-        if (booking.allotted_vehicle_id) {
-          await supabase.from('vehicles')/* vehicle status remains ACTIVE */.update({ updated_at: new Date().toISOString() }).eq('id', booking.allotted_vehicle_id);
-        }
-        if (booking.allotted_driver_id) {
-          await supabase.from('drivers').update({ duty_status: 'AVAILABLE' }).eq('id', booking.allotted_driver_id);
-        }
-
-        return jsonResponse({
-          success: true,
-          booking: updatedBooking,
-          message: 'Trip completed successfully. Assets returned to available inventory.'
-        }, 200, corsHeaders);
+        return jsonResponse({success:true,booking,message:'Booking completed. Shared driver released after the final rider.'},200,corsHeaders);
       }
 
       // ==========================================
@@ -2186,9 +2144,9 @@ export default {
           }
 
           const isOutstation = Boolean(
-            booking.is_outstation ||
+            (typeof booking.is_outstation === 'boolean' ? booking.is_outstation : (booking.is_outstation ||
             (booking.destination_location && !String(booking.destination_location).toLowerCase().includes('bharuch')) ||
-            (booking.drop_location && !String(booking.drop_location).toLowerCase().includes('bharuch'))
+            (booking.drop_location && !String(booking.drop_location).toLowerCase().includes('bharuch'))))
           );
 
           // Only pending requests and pending stages may be decided.
@@ -3020,7 +2978,7 @@ export default {
           if (booking.allotted_vehicle_id) {
             await supabase
               .from('vehicles')
-              .update({ status: 'AVAILABLE', current_odometer_km: endOdo })
+              .update({ current_odometer_km: endOdo })
               .eq('id', booking.allotted_vehicle_id);
           }
 
@@ -3190,9 +3148,21 @@ export default {
 
           const originLoc = body.pickup_location || body.origin_location || 'Bharuch Plant Gate 1';
           const destLoc = body.drop_location || body.destination_location || '';
-          const isOutstation = Boolean(
-            (destLoc && !String(destLoc).toLowerCase().includes('bharuch'))
-          );
+          const areaIds=[body.pickup_area_id,body.drop_area_id].filter(Boolean);
+          const admin=smartdriveAdmin(env);
+          let areas:any[]=[];
+          if(areaIds.length) {
+            const {data,error}=await admin.from('smartdrive_local_areas').select('id,area_name').eq('site_id',trustedSiteId).eq('is_active',true).in('id',areaIds);
+            if(error) throw error;
+            areas=data||[];
+          }
+          const pickupArea=areas.find(a=>a.id===body.pickup_area_id);
+          const dropArea=areas.find(a=>a.id===body.drop_area_id);
+          if((body.pickup_area_id&&!pickupArea)||(body.drop_area_id&&!dropArea)) return jsonResponse({error:'Select an active approved locality.'},400,corsHeaders);
+          const isOutstation=!(pickupArea&&dropArea);
+          if(isOutstation&&(!String(body.assigned_fh_approver_email||'').trim()||!String(body.assigned_uh_approver_email||'').trim()))
+            return jsonResponse({error:'Select functional and unit head approvers for outstation travel.'},400,corsHeaders);
+          const displayAddress=(area:any,address:string)=>area&&area.area_name.toLowerCase()!==address.trim().toLowerCase()?area.area_name+': '+address:address;
 
           const purposeText = String(body.purpose_of_travel || body.purpose || '').trim();
 
@@ -3203,10 +3173,12 @@ export default {
             booking_reference: bookingRef,
             site_id: siteId,
             requester_id: bookingUser!.id,
-            booking_type: 'PRIVATE',
+            booking_type: body.booking_type === 'SHARED' ? 'SHARED' : 'PRIVATE',
+            pickup_area_id: pickupArea?.id || null,
+            drop_area_id: dropArea?.id || null,
             target_category: body.vehicle_category || body.target_category || 'SEDAN_4',
-            origin_location: originLoc,
-            destination_location: destLoc,
+            origin_location: displayAddress(pickupArea, originLoc),
+            destination_location: displayAddress(dropArea, destLoc),
             scheduled_start_time: scheduledStart,
             scheduled_end_time: scheduledEnd,
             status: 'PENDING',
@@ -3232,10 +3204,10 @@ export default {
             admin_hr_approval_status: 'PENDING',
             priority_flag: Boolean(body.priority_flag),
             assigned_fh_approver_id: body.assigned_fh_approver_id && !String(body.assigned_fh_approver_id).startsWith('fh-default') ? body.assigned_fh_approver_id : null,
-            assigned_fh_approver_email: body.assigned_fh_approver_email || (isOutstation ? 'rangtaali2026@gmail.com' : null),
+            assigned_fh_approver_email: isOutstation ? String(body.assigned_fh_approver_email).trim().toLowerCase() : null,
             assigned_fh_approver_name: body.assigned_fh_approver_name || null,
             assigned_uh_approver_id: body.assigned_uh_approver_id && !String(body.assigned_uh_approver_id).startsWith('uh-default') ? body.assigned_uh_approver_id : null,
-            assigned_uh_approver_email: body.assigned_uh_approver_email || (isOutstation ? 'dvmungara@gmail.com' : null),
+            assigned_uh_approver_email: isOutstation ? String(body.assigned_uh_approver_email).trim().toLowerCase() : null,
             assigned_uh_approver_name: body.assigned_uh_approver_name || null
           };
 

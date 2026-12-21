@@ -77,6 +77,19 @@ export default function VehicleRequestFormPage() {
 
   const [pickupLocation, setPickupLocation] = useState('Bharuch Plant Gate 1');
   const [dropLocation, setDropLocation] = useState('Vadodara (Baroda)');
+  const [localAreas,setLocalAreas]=useState<{id:string;area_name:string;kind:string;is_active:boolean}[]>([]);
+  const [localAreaError,setLocalAreaError]=useState('');
+  const [pickupAreaId,setPickupAreaId]=useState('');
+  const [dropAreaId,setDropAreaId]=useState('');
+  const [bookingType,setBookingType]=useState<'PRIVATE'|'SHARED'>('PRIVATE');
+  useEffect(()=>{
+    fetchApi<{areas:any[]}>('/api/local-areas').then(r=>{
+      const areas=(r.areas||[]).filter(a=>a.is_active);
+      setLocalAreas(areas);
+      const gate=areas.find(a=>a.area_name==='Bharuch Plant Gate 1');
+      if(gate) setPickupAreaId(gate.id);
+    }).catch(()=>setLocalAreaError('Approved localities could not be loaded. Please refresh before submitting.'));
+  },[]);
   const [travelDate, setTravelDate] = useState(todayStr);
   const [returnDate, setReturnDate] = useState(todayStr);
   const [pickupTime, setPickupTime] = useState('09:00');
@@ -188,11 +201,8 @@ export default function VehicleRequestFormPage() {
     return diff > 0 ? diff : 1;
   }, [tripType, travelDate, returnDate]);
 
-  // Outstation Detection (Outside Bharuch -> Mandatory FH + UH Approval)
-  const isOutstation = useMemo(() => {
-    const dest = dropLocation.trim().toLowerCase();
-    return dest.length > 0 && !dest.includes('bharuch');
-  }, [dropLocation]);
+  // Both endpoints must be selected from the approved locality master.
+  const isOutstation=!(pickupAreaId && dropAreaId);
 
   // 24-Hour Advance Notice Check
   const isLessThan24Hours = useMemo(() => {
@@ -205,6 +215,7 @@ export default function VehicleRequestFormPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittedRef) return;
+    if(localAreaError) { alert(localAreaError); return; }
     if (new Date(`${travelDate}T${pickupTime}:00+05:30`).getTime() <= Date.now()) {
       alert('Please choose a future travel date and time (IST).');
       return;
@@ -242,6 +253,9 @@ export default function VehicleRequestFormPage() {
         pickup_time: pickupTime,
         purpose_of_travel: purposeOfTravel,
         is_outstation: isOutstation,
+        pickup_area_id: pickupAreaId || null,
+        drop_area_id: dropAreaId || null,
+        booking_type: bookingType,
         assigned_fh_approver_id: chosenFh?.id || null,
         assigned_fh_approver_email: chosenFh?.email || null,
         assigned_fh_approver_name: chosenFh?.full_name || null,
@@ -563,6 +577,37 @@ export default function VehicleRequestFormPage() {
               Route, Schedule & Purpose Of Travel
             </h2>
 
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-3 text-xs">
+              <div className="font-bold text-blue-900">Travel area and sharing preference</div>
+              {localAreaError && <p className="text-red-700">{localAreaError}</p>}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="font-semibold text-slate-700">Pickup locality
+                  <select className="block w-full mt-1 rounded-lg border border-slate-300 p-2 bg-white" value={pickupAreaId} onChange={e=>{
+                    setPickupAreaId(e.target.value); const a=localAreas.find(x=>x.id===e.target.value); if(a)setPickupLocation(a.area_name);
+                  }}>
+                    <option value="">Outside approved areas / not listed</option>
+                    {localAreas.map(a=><option key={a.id} value={a.id}>{a.area_name}</option>)}
+                  </select>
+                </label>
+                <label className="font-semibold text-slate-700">Drop locality
+                  <select className="block w-full mt-1 rounded-lg border border-slate-300 p-2 bg-white" value={dropAreaId} onChange={e=>{
+                    setDropAreaId(e.target.value); const a=localAreas.find(x=>x.id===e.target.value); if(a)setDropLocation(a.area_name);
+                  }}>
+                    <option value="">Outside approved areas / not listed</option>
+                    {localAreas.map(a=><option key={a.id} value={a.id}>{a.area_name}</option>)}
+                  </select>
+                </label>
+              </div>
+              <p className="text-slate-600">Choose the actual approved locality, then type the exact society, gate or landmark in the fields below. An unlisted endpoint requires FH and UH approval until the administrator adds the area.</p>
+              <label className="font-semibold text-slate-700 block">Booking preference
+                <select className="block w-full mt-1 rounded-lg border border-slate-300 p-2 bg-white" value={bookingType} onChange={e=>setBookingType(e.target.value as 'PRIVATE'|'SHARED')}>
+                  <option value="PRIVATE">Private — separate vehicle</option>
+                  <option value="SHARED">Shared — compatible riders within 60 minutes</option>
+                </select>
+              </label>
+              {tripType==='Round Trip'&&bookingType==='SHARED'&&<p className="text-amber-700">Round trips are not pooled in this release.</p>}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               {enabledFields.pickup_location && (
                 <div>
@@ -592,11 +637,11 @@ export default function VehicleRequestFormPage() {
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-900 font-semibold"
                   />
                   <div className="flex flex-wrap gap-1.5 mt-1.5">
-                    {['Bharuch Local', 'Vadodara (Baroda)', 'Surat', 'Ahmedabad'].map((city) => (
+                    {['Vadodara (Baroda)', 'Surat', 'Ahmedabad'].map((city) => (
                       <button
                         key={city}
                         type="button"
-                        onClick={() => setDropLocation(city)}
+                        onClick={() => { setDropAreaId(''); setDropLocation(city); }}
                         className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-[10px] font-bold text-slate-600 transition"
                       >
                         {city}
