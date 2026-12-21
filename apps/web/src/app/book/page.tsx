@@ -1077,7 +1077,7 @@ export default function VehicleRequestFormPage() {
                           <span className="font-black">Trip Completed</span>
                           <span className="font-mono">
                             Odometer: {b.start_odometer_km || 0} → {b.end_odometer_km || 0} km •{' '}
-                            <strong className="text-emerald-400">Total Distance: {b.billed_distance_km || 0} km</strong>
+                            <strong className="text-emerald-400">{b.shared_trip_id ? 'Vehicle Distance' : 'Total Distance'}: {b.shared_trip_id && b.start_odometer_km != null && b.end_odometer_km != null ? Number((Number(b.end_odometer_km)-Number(b.start_odometer_km)).toFixed(2)) : (b.billed_distance_km || 0)} km</strong>
                           </span>
                         </div>
                       )}

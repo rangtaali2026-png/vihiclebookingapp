@@ -331,6 +331,9 @@ export default {
         const admin=smartdriveAdmin(env);
         const {data:member,error:memberError}=await admin.from('site_users').select('is_active').eq('site_id',site).eq('user_id',actor.id).maybeSingle();
         if(memberError || member?.is_active===false) return jsonResponse({error:'Inactive or unverifiable plant account.'},403,corsHeaders);
+        const {data:target,error:targetError}=await admin.from('bookings').select('shared_trip_id').eq('id',path.split('/')[3]).eq('site_id',site).maybeSingle();
+        if(targetError) throw targetError;
+        if(target?.shared_trip_id) return jsonResponse({error:'The assigned driver must close the physical trip using the final odometer.'},409,corsHeaders);
         const {data:booking,error}=await admin.from('bookings').update({status:'COMPLETED',updated_at:new Date().toISOString()})
           .eq('id',path.split('/')[3]).eq('site_id',site).eq('status','DISPATCHED').select().maybeSingle();
         if(error) throw error;
@@ -1219,7 +1222,7 @@ export default {
           escapeCsv(b.passenger_count || 1),
           escapeCsv(b.start_odometer_km || 0),
           escapeCsv(b.end_odometer_km || 0),
-          escapeCsv(b.billed_distance_km || Math.round((Math.random() * 25 + 15) * 10) / 10), // Calculated or default estimate
+          escapeCsv(b.billed_distance_km ?? 0), // Calculated or default estimate
           escapeCsv(b.created_at)
         ].join(','));
 
@@ -1828,7 +1831,7 @@ export default {
           escapeCsv(b.passenger_count || 1),
           escapeCsv(b.start_odometer_km || 0),
           escapeCsv(b.end_odometer_km || 0),
-          escapeCsv(b.billed_distance_km || Math.round((Math.random() * 25 + 15) * 10) / 10), // Calculated or default estimate
+          escapeCsv(b.billed_distance_km ?? 0), // Calculated or default estimate
           escapeCsv(b.created_at)
         ].join(','));
 
@@ -2588,409 +2591,75 @@ export default {
       // DRIVER PORTAL & 6-DIGIT OTP BOARDING WORKFLOW
       // =========================================================================
 
-      // POST /api/driver/login (Mobile Number + Password 12345)
-      if (request.method === 'POST' && path === '/api/driver/login') {
-        try {
-          const body = await request.json() as { mobile?: string; password?: string };
-          const rawMobile = String(body.mobile || '').replace(/\D/g, '');
-          const last10 = rawMobile.slice(-10);
-          const pass = String(body.password || '').trim();
-
-          if (!last10 || last10.length < 10) {
-            return jsonResponse({ error: 'Please enter a valid 10-digit driver mobile number.' }, 400, corsHeaders);
-          }
-          if (pass !== '12345') {
-            return jsonResponse({ error: 'Invalid driver password. Use 12345.' }, 401, corsHeaders);
-          }
-
-          const { data: driversList, error: drvErr } = await supabase
-            .from('drivers')
-            .select('*');
-
-          if (drvErr) {
-            return jsonResponse({ error: drvErr.message }, 500, corsHeaders);
-          }
-
-          const matchedDriver = (driversList || []).find((d: any) => {
-            const dMob = String(d.mobile_number || d.phone || '').replace(/\D/g, '').slice(-10);
-            return dMob === last10;
-          });
-
-          if (!matchedDriver) {
-            return jsonResponse({
-              error: `No registered driver found with mobile number ${last10}. Check Dispatch Fleet Drivers.`
-            }, 404, corsHeaders);
-          }
-
-          return jsonResponse({
-            success: true,
-            driver: {
-              id: matchedDriver.id,
-              name: matchedDriver.name || matchedDriver.full_name || 'Assigned Driver',
-              mobile_number: matchedDriver.mobile_number || last10,
-              license_number: matchedDriver.license_number || '',
-              role: 'DRIVER'
-            }
-          }, 200, corsHeaders);
-        } catch (err: any) {
-          return jsonResponse({ error: err.message || 'Driver login failed' }, 500, corsHeaders);
-        }
+      // Driver mobile login backed by a dedicated Supabase Auth account.
+      if (request.method==='POST' && path==='/api/driver/login') {
+        const body=await request.json() as {mobile?:string;password?:string};
+        const mobile=String(body.mobile||'').replace(/\D/g,'').slice(-10);
+        const pass=String(body.password||'');
+        if(mobile.length!==10 || !pass)
+          return jsonResponse({error:'Enter registered mobile and driver password.'},400,corsHeaders);
+        const admin=smartdriveAdmin(env);
+        const {data:rows,error}=await admin.from('drivers').select('id,site_id,name,mobile_number,license_number,is_active')
+          .in('mobile_number',[mobile,'91'+mobile,'+91'+mobile]).eq('is_active',true).limit(2);
+        if(error) throw error;
+        if(rows?.length!==1) return jsonResponse({error:'Invalid driver mobile or password.'},401,corsHeaders);
+        const d=rows[0];
+        const auth=createCorporateAuthClient(env);
+        const {data,error:loginError}=await auth.auth.signInWithPassword({email:'driver-'+d.id+'@smartdrive.local',password:pass});
+        if(loginError || !data.user || !data.session || corporateRole(data.user)!=='DRIVER'
+          || data.user.app_metadata?.driver_id!==d.id || data.user.app_metadata?.site_id!==d.site_id)
+          return jsonResponse({error:'Invalid driver mobile or password.'},401,corsHeaders);
+        return jsonResponse({success:true,driver:d,token:data.session.access_token,expires_at:data.session.expires_at},200,corsHeaders);
       }
 
-      // GET /api/driver/trips?driver_id=...
-      if (request.method === 'GET' && path === '/api/driver/trips') {
-        try {
-          const driverId = url.searchParams.get('driver_id') || '';
-          const driverMobile = (url.searchParams.get('mobile') || '').replace(/\D/g, '').slice(-10);
+      // Authenticate the driver for every trip read or mutation. Never trust a submitted driver ID.
+      const driverAction=path.match(/^\/api\/bookings\/([0-9a-f-]{36})\/(send-otp|verify-otp|start-trip|end-trip)$/i);
+      if ((request.method==='GET' && path==='/api/driver/trips') ||
+          (request.method==='POST' && driverAction)) {
+        const actor=await verifiedCorporateUser(request,env);
+        if(!actor || corporateRole(actor)!=='DRIVER')
+          return jsonResponse({error:'Driver session expired or missing. Sign in again.'},401,corsHeaders);
+        const site=actor.app_metadata?.site_id,driverId=actor.app_metadata?.driver_id;
+        if(typeof site!=='string'||typeof driverId!=='string')
+          return jsonResponse({error:'Driver account is not linked to fleet inventory.'},403,corsHeaders);
+        const admin=smartdriveAdmin(env);
+        const {data:driver,error:driverError}=await admin.from('drivers').select('id,is_active').eq('id',driverId).eq('site_id',site).maybeSingle();
+        if(driverError || !driver?.is_active) return jsonResponse({error:'Driver account is inactive or invalid.'},403,corsHeaders);
 
-          let query = supabase
-            .from('bookings')
-            .select('*, vehicles!bookings_allotted_vehicle_id_fkey(id, registration_number, model, seat_capacity), drivers!bookings_allotted_driver_id_fkey(id, name, mobile_number), booking_passengers(*)')
-            .not('allotted_driver_id', 'is', null)
-            .order('created_at', { ascending: false })
-            .limit(50);
-
-          if (driverId) {
-            query = query.eq('allotted_driver_id', driverId);
-          }
-
-          const { data: trips, error: tripErr } = await query;
-          if (tripErr) {
-            return jsonResponse({ error: tripErr.message }, 500, corsHeaders);
-          }
-
-          const filtered = (trips || []).filter((t: any) => {
-            if (t.status === 'CANCELLED' || t.status === 'REJECTED' || t.status === 'COMPLETED') return false;
-            if (driverId) return t.allotted_driver_id === driverId;
-            if (driverMobile && t.drivers) {
-              return String(t.drivers.mobile_number || '').replace(/\D/g, '').slice(-10) === driverMobile;
-            }
-            return true;
-          });
-
-          return jsonResponse({ success: true, trips: filtered }, 200, corsHeaders);
-        } catch (err: any) {
-          return jsonResponse({ error: err.message || 'Failed to load driver trips' }, 500, corsHeaders);
+        if(request.method==='GET') {
+          // Deliberately omit boarding_otp: only the employee should see their challenge.
+          const {data,error}=await admin.from('bookings').select('id,booking_reference,employee_name,employee_id,mobile,employee_phone,origin_location,destination_location,passenger_count,status,otp_sent_at,passenger_onboarded_at,trip_started_at,start_odometer_km,scheduled_start_time,allotted_vehicle_id,shared_trip_id,vehicles!bookings_allotted_vehicle_id_fkey(id,registration_number,model),smartdrive_shared_trips(id,state,booking_count,passenger_count,route_notes,trip_started_at,start_odometer_km)')
+            .eq('site_id',site).eq('allotted_driver_id',driverId).not('status','in','(PENDING,APPROVED,COMPLETED,CANCELLED,REJECTED)')
+            .order('scheduled_start_time',{ascending:true}).limit(200);
+          // DISPATCHED plus trip_started_at also supports deployments with no IN_PROGRESS enum label.
+          if(error) throw error;
+          return jsonResponse({success:true,trips:data||[]},200,corsHeaders);
         }
-      }
-
-      // POST /api/bookings/:id/send-otp (Generate 6-digit Boarding OTP for Employee)
-      if (request.method === 'POST' && path.startsWith('/api/bookings/') && path.endsWith('/send-otp')) {
-        try {
-          const bookingId = path.split('/')[3];
-          const otp = String(Math.floor(100000 + Math.random() * 900000));
-
-          const { data: updated, error: upErr } = await supabase
-            .from('bookings')
-            .update({
-              boarding_otp: otp,
-              otp_sent_at: new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            })
-            .eq('id', bookingId)
-            .select()
-            .single();
-
-          if (upErr) {
-            return jsonResponse({ error: upErr.message }, 500, corsHeaders);
-          }
-
-          return jsonResponse({
-            success: true,
-            message: '6-digit boarding OTP sent to employee status portal.',
-            otp_sent_at: updated.otp_sent_at,
-            booking: updated
-          }, 200, corsHeaders);
-        } catch (err: any) {
-          return jsonResponse({ error: err.message || 'Failed to send OTP' }, 500, corsHeaders);
+        if(!driverAction) return jsonResponse({error:'Invalid action.'},400,corsHeaders);
+        const body=await request.json().catch(()=>({})) as any;
+        const action=({'send-otp':'send','verify-otp':'verify','start-trip':'start','end-trip':'end'} as Record<string,string>)[driverAction[2].toLowerCase()];
+        let otp:string|null=null;
+        let odo:number|null=null;
+        if(action==='send') {
+          // Rejection sampling eliminates modulo bias.
+          const buf=new Uint32Array(1);
+          do { crypto.getRandomValues(buf); } while(buf[0]>=4294800000);
+          otp=String(100000+(buf[0]%900000));
+        } else if(action==='verify') {
+          otp=String(body.otp||'').trim();
+          if(!/^\d{6}$/.test(otp)) return jsonResponse({error:'Enter the six-digit boarding OTP.'},400,corsHeaders);
+        } else {
+          const raw=action==='start'?body.start_odometer_km:body.end_odometer_km;
+          if(typeof raw!=='number'||!Number.isFinite(raw)||raw<0||raw>99999999||Math.abs(raw*100-Math.round(raw*100))>0.00001)
+            return jsonResponse({error:'Enter a valid odometer reading (up to two decimal places).'},400,corsHeaders);
+          odo=raw;
         }
-      }
-
-      // POST /api/bookings/:id/verify-otp (Verify 6-digit OTP & Mark Passenger Onboarded)
-      if (request.method === 'POST' && path.startsWith('/api/bookings/') && path.endsWith('/verify-otp')) {
-        try {
-          const bookingId = path.split('/')[3];
-          const body = await request.json() as { otp?: string };
-          const enteredOtp = String(body.otp || '').trim();
-
-          if (enteredOtp.length !== 6) {
-            return jsonResponse({ error: 'Please enter the 6-digit OTP from the passenger.' }, 400, corsHeaders);
-          }
-
-          const { data: booking, error: fetchErr } = await supabase
-            .from('bookings')
-            .select('*')
-            .eq('id', bookingId)
-            .single();
-
-          if (fetchErr || !booking) {
-            return jsonResponse({ error: 'Booking not found' }, 404, corsHeaders);
-          }
-
-          if (!booking.boarding_otp) {
-            return jsonResponse({ error: 'Please press Send OTP first before verifying.' }, 400, corsHeaders);
-          }
-
-          if (String(booking.boarding_otp).trim() !== enteredOtp) {
-            return jsonResponse({ error: 'Invalid 6-digit OTP. Please ask the passenger to re-check their Request Status screen.' }, 400, corsHeaders);
-          }
-
-          const { data: updated, error: upErr } = await supabase
-            .from('bookings')
-            .update({
-              passenger_onboarded_at: new Date().toISOString(),
-              updated_at: new Date().toISOString()
-            })
-            .eq('id', bookingId)
-            .select()
-            .single();
-
-          if (upErr) {
-            return jsonResponse({ error: upErr.message }, 500, corsHeaders);
-          }
-
-          return jsonResponse({
-            success: true,
-            message: 'Passenger verified & onboarded! You can now start the trip.',
-            booking: updated
-          }, 200, corsHeaders);
-        } catch (err: any) {
-          return jsonResponse({ error: err.message || 'OTP verification failed' }, 500, corsHeaders);
-        }
-      }
-
-      // POST /api/bookings/:id/start-trip (Start Trip after Passenger Onboarding)
-      if (request.method === 'POST' && path.startsWith('/api/bookings/') && path.endsWith('/start-trip')) {
-        try {
-          const bookingId = path.split('/')[3];
-          const body = await request.json().catch(() => ({})) as { start_odometer_km?: number };
-
-          const { data: booking, error: fetchErr } = await supabase
-            .from('bookings')
-            .select('*')
-            .eq('id', bookingId)
-            .single();
-
-          if (fetchErr || !booking) {
-            return jsonResponse({ error: 'Booking not found' }, 404, corsHeaders);
-          }
-
-          if (!booking.passenger_onboarded_at) {
-            return jsonResponse({ error: 'Passenger must be onboarded via 6-digit OTP before starting the trip.' }, 400, corsHeaders);
-          }
-
-          const updates: any = {
-            status: 'IN_PROGRESS',
-            trip_started_at: new Date().toISOString(),
-            updated_at: new Date().toISOString()
-          };
-          if (body.start_odometer_km !== undefined) {
-            updates.start_odometer_km = Number(body.start_odometer_km) || 0;
-          }
-
-          let { data: updated, error: upErr } = await supabase
-            .from('bookings')
-            .update(updates)
-            .eq('id', bookingId)
-            .select()
-            .single();
-
-          // Fallback if booking_status enum in DB uses DISPATCHED instead of IN_PROGRESS
-          if (upErr && upErr.message && upErr.message.includes('booking_status')) {
-            const retry = await supabase
-              .from('bookings')
-              .update({ ...updates, status: 'DISPATCHED' })
-              .eq('id', bookingId)
-              .select()
-              .single();
-            updated = retry.data;
-            upErr = retry.error;
-          }
-
-          if (upErr) {
-                      // Send Cab & Driver Allotment Email to Employee when Dispatched (non-blocking)
-          if (updated && updated.status === 'DISPATCHED') {
-            (async () => {
-              try {
-                const { data: emailCfg } = await supabase
-                  .from('email_configurations')
-                  .select('is_enabled, notify_on_dispatch')
-                  .eq('is_enabled', true)
-                  .order('updated_at', { ascending: false })
-                  .limit(1)
-                  .maybeSingle();
-
-                if (!emailCfg || emailCfg.notify_on_dispatch === false) return;
-
-                const [{ data: veh }, { data: drv }] = await Promise.all([
-                  updated.allotted_vehicle_id
-                    ? supabase.from('vehicles').select('registration_number, model, seat_capacity').eq('id', updated.allotted_vehicle_id).maybeSingle()
-                    : Promise.resolve({ data: null }),
-                  updated.allotted_driver_id
-                    ? supabase.from('drivers').select('name, mobile_number').eq('id', updated.allotted_driver_id).maybeSingle()
-                    : Promise.resolve({ data: null })
-                ]);
-
-                const recipients: string[] = [];
-                if (updated.employee_email) recipients.push(updated.employee_email);
-                if (Array.isArray(updated.passenger_manifest)) {
-                  for (const p of updated.passenger_manifest) {
-                    if (p?.email) recipients.push(p.email);
-                  }
-                }
-
-                const uniqueRecipients = Array.from(new Set(recipients.map((e) => String(e).trim()).filter((e) => e.includes('@'))));
-                if (uniqueRecipients.length === 0) return;
-
-                const cabReg = veh?.registration_number || 'Assigned Cab';
-                const cabModel = veh?.model || updated.target_category || 'Vehicle';
-                const driverName = drv?.name || 'Assigned Chauffeur';
-                const driverPhone = drv?.mobile_number || 'N/A';
-
-                await sendSystemEmail(
-                  supabase,
-                  uniqueRecipients,
-                  `[SmartDrive] Cab Allotted for ${updated.booking_reference} (${cabReg})`,
-                  `<div style="font-family:Arial,sans-serif;max-width:600px;padding:24px;border:1px solid #e2e8f0;border-radius:14px;background:#ffffff;">
-                    <div style="background:#059669;color:#ffffff;padding:14px 18px;border-radius:10px;margin-bottom:18px;">
-                      <h2 style="margin:0;font-size:18px;">Cab &amp; Chauffeur Dispatched — ${updated.booking_reference}</h2>
-                      <p style="margin:4px 0 0;font-size:12px;opacity:0.9;">Your travel requisition has been approved and allotted by FH-HR / Admin.</p>
-                    </div>
-                    <table style="width:100%;border-collapse:collapse;font-size:13px;color:#1e293b;margin-bottom:16px;">
-                      <tr>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;color:#64748b;width:40%;"><strong>Passenger</strong></td>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;">${updated.employee_name || 'Employee'} (${updated.employee_id || 'N/A'})</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;color:#64748b;"><strong>Route</strong></td>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;">${updated.origin_location} &rarr; ${updated.destination_location}</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;color:#64748b;"><strong>Allotted Vehicle</strong></td>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;"><strong>${cabReg}</strong> (${cabModel})</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;color:#64748b;"><strong>Chauffeur Name</strong></td>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;"><strong>${driverName}</strong></td>
-                      </tr>
-                      <tr>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;color:#64748b;"><strong>Chauffeur Mobile</strong></td>
-                        <td style="padding:8px 0;border-bottom:1px solid #f1f5f9;"><a href="tel:${driverPhone}" style="color:#2563eb;font-weight:bold;text-decoration:none;">${driverPhone}</a></td>
-                      </tr>
-                    </table>
-                    <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:12px 14px;font-size:12px;color:#1e40af;">
-                      <strong>Boarding OTP Notice:</strong> When your chauffeur arrives at the pickup point and taps <em>Send OTP</em>, open <strong>Check Request Status</strong> on the SmartDrive portal with your Employee ID and Mobile Number to view your 6-digit boarding OTP.
-                    </div>
-                  </div>`
-                );
-              } catch {
-                // Non-blocking email notification
-              }
-            })();
-          }
-
-          return jsonResponse({ error: upErr.message }, 500, corsHeaders);
-          }
-
-          return jsonResponse({
-            success: true,
-            message: 'Trip started successfully!',
-            booking: updated
-          }, 200, corsHeaders);
-        } catch (err: any) {
-          return jsonResponse({ error: err.message || 'Failed to start trip' }, 500, corsHeaders);
-        }
-      }
-
-      // POST /api/bookings/:id/end-trip (Complete Trip, Closing Odometer & Auto Distance)
-      if (request.method === 'POST' && path.startsWith('/api/bookings/') && path.endsWith('/end-trip')) {
-        try {
-          const bookingId = path.split('/')[3];
-          const body = await request.json().catch(() => ({})) as { end_odometer_km?: number };
-
-          if (body.end_odometer_km === undefined || body.end_odometer_km === null || String(body.end_odometer_km).trim() === '') {
-            return jsonResponse({ error: 'Please enter the closing odometer reading (km) before ending the trip.' }, 400, corsHeaders);
-          }
-
-          const endOdo = Number(body.end_odometer_km);
-          if (Number.isNaN(endOdo) || endOdo < 0) {
-            return jsonResponse({ error: 'Closing odometer reading must be a valid non-negative number.' }, 400, corsHeaders);
-          }
-
-          const { data: booking, error: fetchErr } = await supabase
-            .from('bookings')
-            .select('*')
-            .eq('id', bookingId)
-            .single();
-
-          if (fetchErr || !booking) {
-            return jsonResponse({ error: 'Booking not found' }, 404, corsHeaders);
-          }
-
-          if (!booking.trip_started_at && booking.status !== 'IN_PROGRESS') {
-            return jsonResponse({ error: 'Trip must be started before it can be ended.' }, 400, corsHeaders);
-          }
-
-          const startOdo = Number(booking.start_odometer_km || 0);
-          if (endOdo < startOdo) {
-            return jsonResponse({
-              error: `Closing odometer (${endOdo} km) cannot be less than starting odometer (${startOdo} km).`
-            }, 400, corsHeaders);
-          }
-
-          const totalDistanceKm = Number((endOdo - startOdo).toFixed(2));
-          const nowIso = new Date().toISOString();
-
-          let { data: updated, error: upErr } = await supabase
-            .from('bookings')
-            .update({
-              status: 'COMPLETED',
-              end_odometer_km: endOdo,
-              billed_distance_km: totalDistanceKm,
-              trip_ended_at: nowIso,
-              updated_at: nowIso
-            })
-            .eq('id', bookingId)
-            .select()
-            .single();
-
-          if (upErr && upErr.message && upErr.message.includes('booking_status')) {
-            const retry = await supabase
-              .from('bookings')
-              .update({
-                end_odometer_km: endOdo,
-                billed_distance_km: totalDistanceKm,
-                trip_ended_at: nowIso,
-                updated_at: nowIso
-              })
-              .eq('id', bookingId)
-              .select()
-              .single();
-            updated = retry.data;
-            upErr = retry.error;
-          }
-
-          if (upErr) {
-            return jsonResponse({ error: upErr.message }, 500, corsHeaders);
-          }
-
-          // Release allotted vehicle back to AVAILABLE status and update its odometer
-          if (booking.allotted_vehicle_id) {
-            await supabase
-              .from('vehicles')
-              .update({ current_odometer_km: endOdo })
-              .eq('id', booking.allotted_vehicle_id);
-          }
-
-          return jsonResponse({
-            success: true,
-            message: `Trip completed! Total distance recorded: ${totalDistanceKm} km.`,
-            billed_distance_km: totalDistanceKm,
-            booking: updated
-          }, 200, corsHeaders);
-        } catch (err: any) {
-          return jsonResponse({ error: err.message || 'Failed to complete trip' }, 500, corsHeaders);
-        }
+        const {data,error}=await admin.rpc('smartdrive_driver_action',{
+          p_actor_id:actor.id,p_booking_id:driverAction[1],p_action:action,p_otp:otp,p_odometer:odo
+        });
+        if(error) return jsonResponse({error:error.code==='42501'?'This trip is not assigned to your driver account.':error.message},error.code==='42501'?403:409,corsHeaders);
+        if(data?.error) return jsonResponse({error:data.error},409,corsHeaders);
+        return jsonResponse(data||{success:true},200,corsHeaders);
       }
 
       // GET /api/bookings/track (Authenticated Employee Self-Service Status Tracker)

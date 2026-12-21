@@ -182,7 +182,7 @@ export default function TripReportsPage() {
       const startKm = Number(b.start_odometer_km || 0);
       const endKm = Number(b.end_odometer_km || 0);
       const totalKm =
-        b.billed_distance_km !== undefined && b.billed_distance_km !== null && Number(b.billed_distance_km) > 0
+        b.billed_distance_km !== undefined && b.billed_distance_km !== null
           ? Number(b.billed_distance_km)
           : endKm > startKm
           ? Number((endKm - startKm).toFixed(2))
@@ -190,6 +190,7 @@ export default function TripReportsPage() {
 
       const remarkParts = [
         b.purpose_of_travel || b.purpose,
+        b.shared_trip_id ? 'Shared vehicle trip: '+b.shared_trip_id : '',
         b.fh_remarks ? `FH: ${b.fh_remarks}` : '',
         b.uh_remarks ? `UH: ${b.uh_remarks}` : '',
         b.admin_hr_remarks ? `Admin: ${b.admin_hr_remarks}` : ''
@@ -208,7 +209,7 @@ export default function TripReportsPage() {
         'Departure Time': formatTimeAMPM(depRaw),
         'Start KM': startKm || '',
         'Ending KM': endKm || '',
-        'Total KM': totalKm || '',
+        'Total KM': b.shared_trip_id ? totalKm : totalKm || '',
         'Driver': b.drivers?.name || '',
         'Vehicle No ': b.vehicles?.registration_number || '',
         'Return Date': formatDateDDMMYYYY(retRaw),

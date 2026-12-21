@@ -607,13 +607,13 @@ export default function DispatchPage() {
                             >
                               Verify Rider
                             </button>
-                            <button
+                            {!b.shared_trip_id ? <button
                               type="button"
                               onClick={() => handleCompleteTrip(b.id, b.booking_reference)}
                               className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                             >
                               Complete Trip
-                            </button>
+                            </button> : <span className="text-xs font-medium text-slate-500">Driver closes vehicle trip</span>}
                           </>
                         )}
                       </td>

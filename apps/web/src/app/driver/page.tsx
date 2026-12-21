@@ -15,6 +15,17 @@ interface DriverSession {
   license_number?: string;
 }
 
+function driverApi<T>(endpoint:string, options:RequestInit={}):Promise<T>{
+  const token=typeof window==='undefined' ? null : sessionStorage.getItem('smartdrive_driver_token');
+  if(!token) return Promise.reject(new Error('Driver session missing. Please sign in again.'));
+  const headers=new Headers(options.headers);
+  headers.set('Authorization','Bearer '+token);
+  return fetchApi<T>(endpoint,{...options,headers});
+}
+const physicalKey=(b:any)=>b.shared_trip_id||b.id;
+const physicalStart=(b:any)=>b.smartdrive_shared_trips?.trip_started_at||b.trip_started_at;
+const physicalOdo=(b:any)=>Number(b.smartdrive_shared_trips?.start_odometer_km??b.start_odometer_km??0);
+
 export default function DriverPortalPage() {
   const [driver, setDriver] = useState<DriverSession | null>(null);
   const [mobile, setMobile] = useState('');
@@ -53,7 +64,8 @@ export default function DriverPortalPage() {
   const [gpsErrorDetail, setGpsErrorDetail] = useState<string | null>(null);
 
   useEffect(() => {
-    const currentTrip = trips.find((t) => t.id === selectedTripId) || trips[0];
+    const selected = trips.find((t) => t.id === selectedTripId) || trips[0];
+    const currentTrip = selected && (trips.find(t=>physicalKey(t)===physicalKey(selected)&&t.trip_started_at)||selected);
     const isRunning = Boolean(
       currentTrip &&
         (currentTrip.trip_started_at || currentTrip.status === 'IN_PROGRESS') &&
@@ -75,7 +87,7 @@ export default function DriverPortalPage() {
       setGpsBeaconStatus('STREAMING');
       setGpsErrorDetail(null);
 
-      fetchApi(`/api/bookings/${currentTrip.id}/telemetry`, {
+      driverApi(`/api/bookings/${currentTrip.id}/telemetry`, {
         method: 'POST',
         body: JSON.stringify({
           lat,
@@ -130,11 +142,12 @@ export default function DriverPortalPage() {
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('driver_session');
+      const saved = sessionStorage.getItem('smartdrive_driver_session');
+      localStorage.removeItem('driver_session');
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          if (parsed?.id) {
+          if (parsed?.id && sessionStorage.getItem('smartdrive_driver_token')) {
             setDriver(parsed);
             loadDriverTrips(parsed.id);
           }
@@ -150,14 +163,15 @@ export default function DriverPortalPage() {
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const res = await fetchApi<{ driver: DriverSession }>('/api/driver/login', {
+      const res = await fetchApi<{ driver: DriverSession; token: string }>('/api/driver/login', {
         method: 'POST',
         body: JSON.stringify({ mobile, password })
       });
-      if (res?.driver) {
+      if (res?.driver && res.token) {
         setDriver(res.driver);
         if (typeof window !== 'undefined') {
-          localStorage.setItem('driver_session', JSON.stringify(res.driver));
+          sessionStorage.setItem('smartdrive_driver_session', JSON.stringify(res.driver));
+          sessionStorage.setItem('smartdrive_driver_token',res.token);
         }
         await loadDriverTrips(res.driver.id);
       }
@@ -171,7 +185,7 @@ export default function DriverPortalPage() {
   const loadDriverTrips = async (driverId: string) => {
     setLoadingTrips(true);
     try {
-      const res = await fetchApi<{ trips?: any[] }>(
+      const res = await driverApi<{ trips?: any[] }>(
         `/api/driver/trips?driver_id=${encodeURIComponent(driverId)}`
       );
       const list = Array.isArray(res?.trips) ? res.trips : [];
@@ -180,7 +194,8 @@ export default function DriverPortalPage() {
         setSelectedTripId(list[0].id);
       }
     } catch (err) {
-      console.error('Failed to load driver trips:', err);
+      setTrips([]);
+      setBannerMsg({type:'err',text:err instanceof Error?err.message:'Unable to load trips. Sign in again.'});
     } finally {
       setLoadingTrips(false);
     }
@@ -190,7 +205,7 @@ export default function DriverPortalPage() {
     setActionLoading(bookingId);
     setBannerMsg(null);
     try {
-      await fetchApi(`/api/bookings/${bookingId}/send-otp`, { method: 'POST' });
+      await driverApi(`/api/bookings/${bookingId}/send-otp`, { method: 'POST' });
       setBannerMsg({
         type: 'ok',
         text: '6-digit Boarding OTP sent! Ask the passenger to check their Request Status window and share the OTP.'
@@ -212,13 +227,13 @@ export default function DriverPortalPage() {
     setActionLoading(bookingId);
     setBannerMsg(null);
     try {
-      await fetchApi(`/api/bookings/${bookingId}/verify-otp`, {
+      const verified=await driverApi<{trip_started?:boolean}>(`/api/bookings/${bookingId}/verify-otp`, {
         method: 'POST',
         body: JSON.stringify({ otp: code })
       });
       setBannerMsg({
         type: 'ok',
-        text: 'OTP verified! Passenger is now ONBOARDED. Enter starting odometer (optional) and press Start Trip.'
+        text: verified.trip_started?'OTP verified. Passenger joined the running trip; no additional odometer needed.':'OTP verified. Enter the vehicle opening odometer once to start the trip.'
       });
       if (driver) await loadDriverTrips(driver.id);
     } catch (err: any) {
@@ -228,80 +243,50 @@ export default function DriverPortalPage() {
     }
   };
 
-  const handleStartTrip = async (bookingId: string) => {
-    setActionLoading(bookingId);
-    setBannerMsg(null);
-    try {
-      const odo =
-        startOdoInputs[bookingId] !== undefined && startOdoInputs[bookingId] !== ''
-          ? Number(startOdoInputs[bookingId])
-          : 0;
-      await fetchApi(`/api/bookings/${bookingId}/start-trip`, {
-        method: 'POST',
-        body: JSON.stringify({ start_odometer_km: odo })
-      });
-      setBannerMsg({
-        type: 'ok',
-        text: `Trip STARTED (Starting Odometer: ${odo} km). Enter closing odometer reading upon arrival to end the trip.`
-      });
-      if (driver) await loadDriverTrips(driver.id);
-    } catch (err: any) {
-      setBannerMsg({ type: 'err', text: err.message || 'Failed to start trip' });
-    } finally {
-      setActionLoading(null);
+  const handleStartTrip = async (bookingId:string) => {
+    const booking=trips.find(t=>t.id===bookingId);
+    if(!booking) return;
+    const raw=startOdoInputs[physicalKey(booking)]||'';
+    const odo=Number(raw);
+    if(!raw.trim()||!Number.isFinite(odo)||odo<0){
+      setBannerMsg({type:'err',text:'Enter the opening odometer reading.'});return;
     }
+    setActionLoading(bookingId);setBannerMsg(null);
+    try{
+      const result=await driverApi<{start_odometer_km:number}>(`/api/bookings/${bookingId}/start-trip`,{
+        method:'POST',body:JSON.stringify({start_odometer_km:odo})
+      });
+      setBannerMsg({type:'ok',text:`Vehicle trip started. Opening odometer: ${result.start_odometer_km} km. Verify later bookings without re-entering the meter.`});
+      if(driver) await loadDriverTrips(driver.id);
+    }catch(err:any){setBannerMsg({type:'err',text:err.message||'Failed to start trip'});}
+    finally{setActionLoading(null);}
   };
-
-  const handleEndTrip = async (booking: any) => {
-    const rawEnd = endOdoInputs[booking.id];
-    if (rawEnd === undefined || rawEnd.trim() === '') {
-      setBannerMsg({ type: 'err', text: 'Please enter the closing odometer reading (km) before ending the trip.' });
-      return;
+  const handleEndTrip = async(booking:any)=>{
+    const raw=endOdoInputs[physicalKey(booking)]||'';
+    const endOdo=Number(raw), startOdo=physicalOdo(booking);
+    if(!raw.trim()||!Number.isFinite(endOdo)||endOdo<startOdo){
+      setBannerMsg({type:'err',text:'Enter a valid closing reading not less than the opening reading.'});return;
     }
-    const endOdo = Number(rawEnd);
-    const startOdo = Number(booking.start_odometer_km || 0);
-    if (Number.isNaN(endOdo) || endOdo < startOdo) {
-      setBannerMsg({
-        type: 'err',
-        text: `Closing odometer (${endOdo} km) cannot be less than starting odometer (${startOdo} km).`
-      });
-      return;
-    }
-
-    setActionLoading(booking.id);
-    setBannerMsg(null);
+    if(!window.confirm('Have all passengers reached their final drop-off? This closes the entire vehicle trip.')) return;
+    setActionLoading(booking.id);setBannerMsg(null);
     try {
-      const res = await fetchApi<{ billed_distance_km?: number; booking?: any }>(
-        `/api/bookings/${booking.id}/end-trip`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ end_odometer_km: endOdo })
-        }
-      );
-      const dist = res?.billed_distance_km ?? Number((endOdo - startOdo).toFixed(2));
-      setCompletedSummary({
-        booking_reference: booking.booking_reference,
-        employee_name: booking.employee_name || 'Passenger',
-        route: `${booking.origin_location} → ${booking.destination_location}`,
-        start_odometer_km: startOdo,
-        end_odometer_km: endOdo,
-        billed_distance_km: dist
+      const res=await driverApi<{billed_distance_km:number;booking_count:number;passenger_count:number}>(`/api/bookings/${booking.id}/end-trip`,{
+        method:'POST',body:JSON.stringify({end_odometer_km:endOdo})
       });
-      setBannerMsg({
-        type: 'ok',
-        text: `Trip ${booking.booking_reference} COMPLETED! Total Distance: ${dist} km.`
-      });
-      if (driver) await loadDriverTrips(driver.id);
-    } catch (err: any) {
-      setBannerMsg({ type: 'err', text: err.message || 'Failed to end trip' });
-    } finally {
-      setActionLoading(null);
-    }
+      setCompletedSummary({booking_reference:booking.shared_trip_id?'Shared vehicle trip':booking.booking_reference,
+        employee_name:`${res.booking_count} booking(s) / ${res.passenger_count} passenger(s)`,
+        start_odometer_km:startOdo,end_odometer_km:endOdo,billed_distance_km:res.billed_distance_km});
+      setBannerMsg({type:'ok',text:`Vehicle trip completed once. Total distance: ${res.billed_distance_km} km.`});
+      if(driver) await loadDriverTrips(driver.id);
+    }catch(err:any){setBannerMsg({type:'err',text:err.message||'Failed to close trip'});}
+    finally{setActionLoading(null);}
   };
 
   const handleLogout = () => {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('driver_session');
+      sessionStorage.removeItem('smartdrive_driver_session');
+      sessionStorage.removeItem('smartdrive_driver_token');
     }
     setDriver(null);
     setTrips([]);
@@ -363,7 +348,7 @@ export default function DriverPortalPage() {
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your PIN"
+                  placeholder="Enter your assigned driver password"
                   className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-slate-900 font-bold focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -477,7 +462,7 @@ export default function DriverPortalPage() {
         <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-black text-slate-900">
-              1. Select Passenger &amp; Assigned Trip ({trips.length})
+              1. Select booking for OTP ({trips.length})
             </h2>
           </div>
 
@@ -540,11 +525,16 @@ export default function DriverPortalPage() {
 
         {/* Steps 2, 3, 4 & 5: OTP -> Onboard -> Start Trip -> End Trip */}
         {activeTrip && (() => {
-          const isOtpSent = Boolean(activeTrip.boarding_otp);
+          const isOtpSent = Boolean(activeTrip.otp_sent_at);
           const isOnboarded = Boolean(activeTrip.passenger_onboarded_at);
-          const isStarted = Boolean(activeTrip.trip_started_at || activeTrip.status === 'IN_PROGRESS');
-          const startOdoVal = Number(activeTrip.start_odometer_km || 0);
-          const enteredEndOdo = endOdoInputs[activeTrip.id];
+          const isStarted = Boolean(physicalStart(activeTrip) || activeTrip.status === 'IN_PROGRESS');
+          const startOdoVal = physicalOdo(activeTrip);
+          const tripKey=physicalKey(activeTrip);
+          const members=trips.filter(t=>physicalKey(t)===tripKey);
+          const onboarded=members.filter(t=>t.passenger_onboarded_at);
+          const allBoarded=members.length>0&&members.every(t=>t.passenger_onboarded_at);
+          const pax=members.reduce((n,t)=>n+Number(t.passenger_count||1),0);
+          const enteredEndOdo = endOdoInputs[tripKey];
           const computedDistance =
             enteredEndOdo !== undefined && enteredEndOdo !== '' && !Number.isNaN(Number(enteredEndOdo))
               ? Number((Number(enteredEndOdo) - startOdoVal).toFixed(2))
@@ -568,6 +558,19 @@ export default function DriverPortalPage() {
                 </span>
               </div>
 
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-3">
+                <h3 className="font-black text-sm text-slate-900">{activeTrip.shared_trip_id?'Shared vehicle trip':'Vehicle trip'} — {activeTrip.vehicles?.registration_number}</h3>
+                <div className="grid grid-cols-2 gap-2 font-semibold">
+                  <span>{onboarded.length}/{members.length} bookings verified</span><span>{pax} passengers</span>
+                  <span>{isStarted?'Trip running':'Awaiting opening odometer'}</span>
+                  <span>{isStarted?`Opening: ${startOdoVal} km`:'Opening: not recorded'}</span>
+                </div>
+                {activeTrip.smartdrive_shared_trips?.route_notes&&<p className="text-slate-600">Controller route: {activeTrip.smartdrive_shared_trips.route_notes}</p>}
+                <div className="space-y-1">
+                  {members.map(m=><div key={m.id} className="flex justify-between gap-2 text-slate-700"><span>{m.booking_reference} • {m.destination_location}</span><span className={m.passenger_onboarded_at?'text-emerald-700':'text-amber-700'}>{m.passenger_onboarded_at?'Verified':'OTP pending'}</span></div>)}
+                </div>
+              </div>
+
               {/* Step 2: Send 6-Digit Boarding OTP */}
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -580,7 +583,7 @@ export default function DriverPortalPage() {
                 </div>
                 <button
                   type="button"
-                  disabled={actionLoading === activeTrip.id || isOnboarded}
+                  disabled={actionLoading !== null || isOnboarded}
                   onClick={() => handleSendOtp(activeTrip.id)}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white font-black hover:bg-blue-700 disabled:opacity-50 transition"
                 >
@@ -629,7 +632,7 @@ export default function DriverPortalPage() {
                     </div>
                     <button
                       type="button"
-                      disabled={actionLoading === activeTrip.id || !isOtpSent}
+                      disabled={actionLoading !== null || !isOtpSent}
                       onClick={() => handleVerifyOtp(activeTrip.id)}
                       className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-black hover:bg-emerald-700 disabled:opacity-50 transition"
                     >
@@ -644,13 +647,13 @@ export default function DriverPortalPage() {
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1">
                   <span className="font-black text-slate-900 text-sm block">
-                    4. Start Official Trip
+                    4. Start Vehicle Trip — once
                   </span>
                   <span className="text-slate-600 block">
                     {isStarted
-                      ? `Trip started at ${new Date(activeTrip.trip_started_at).toLocaleTimeString('en-IN')} • Start Odometer: ${startOdoVal} km`
+                      ? `Trip started at ${new Date(physicalStart(activeTrip)).toLocaleTimeString('en-IN')} • Start Odometer: ${startOdoVal} km`
                       : isOnboarded
-                      ? 'Passenger verified and onboarded. Enter starting odometer & start trip.'
+                      ? 'First verified booking: record opening odometer once.'
                       : 'Complete OTP verification above to unlock Start Trip.'}
                   </span>
                 </div>
@@ -660,9 +663,9 @@ export default function DriverPortalPage() {
                     <input
                       type="number"
                       min={0}
-                      value={startOdoInputs[activeTrip.id] || ''}
+                      value={startOdoInputs[tripKey] || ''}
                       onChange={(e) =>
-                        setStartOdoInputs((prev) => ({ ...prev, [activeTrip.id]: e.target.value }))
+                        setStartOdoInputs((prev) => ({ ...prev, [tripKey]: e.target.value }))
                       }
                       placeholder="Start Odo (km)"
                       className="w-36 px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900"
@@ -670,7 +673,7 @@ export default function DriverPortalPage() {
                   )}
                   <button
                     type="button"
-                    disabled={actionLoading === activeTrip.id || !isOnboarded || isStarted}
+                    disabled={actionLoading !== null || !isOnboarded || isStarted}
                     onClick={() => handleStartTrip(activeTrip.id)}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 disabled:opacity-40 transition shadow-sm"
                   >
@@ -721,11 +724,11 @@ export default function DriverPortalPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="font-black text-slate-900 text-sm block">
-                      5. End Trip &amp; Record Closing Odometer
+                      5. Close Entire Vehicle Trip — once
                     </span>
                     <span className="text-slate-600">
                       {isStarted
-                        ? `Enter closing odometer reading (Start: ${startOdoVal} km) to auto-calculate trip distance.`
+                        ? allBoarded ? `Enter one closing reading after the last drop-off (opening: ${startOdoVal} km).` : 'Verify all active booking OTPs before closing the vehicle trip.'
                         : 'Available once the trip has been started.'}
                     </span>
                   </div>
@@ -745,7 +748,7 @@ export default function DriverPortalPage() {
                   )}
                 </div>
 
-                {isStarted && (
+                {isStarted && allBoarded && (
                   <div className="flex flex-wrap items-center gap-2.5">
                     <div className="relative flex-1 min-w-[200px]">
                       <Gauge className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -753,9 +756,9 @@ export default function DriverPortalPage() {
                         type="number"
                         min={startOdoVal}
                         step="0.1"
-                        value={endOdoInputs[activeTrip.id] || ''}
+                        value={endOdoInputs[tripKey] || ''}
                         onChange={(e) =>
-                          setEndOdoInputs((prev) => ({ ...prev, [activeTrip.id]: e.target.value }))
+                          setEndOdoInputs((prev) => ({ ...prev, [tripKey]: e.target.value }))
                         }
                         placeholder={`Closing Odometer (min ${startOdoVal} km)`}
                         className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-sm font-black text-slate-900"
@@ -763,12 +766,12 @@ export default function DriverPortalPage() {
                     </div>
                     <button
                       type="button"
-                      disabled={actionLoading === activeTrip.id}
+                      disabled={actionLoading !== null}
                       onClick={() => handleEndTrip(activeTrip)}
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-black hover:bg-emerald-700 disabled:opacity-50 transition shadow-sm"
                     >
                       <Flag className="w-4 h-4" />
-                      End Trip &amp; Submit Distance
+                      End Vehicle Trip &amp; Submit Distance
                     </button>
                   </div>
                 )}

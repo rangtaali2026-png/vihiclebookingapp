@@ -30,7 +30,7 @@ export async function fetchApi<T>(endpoint: string, options: RequestInit = {}): 
     throw new Error(`API responded with invalid non-JSON content (${response.status}): ${text.slice(0, 150)}...`);
   }
 
-  if (response.status === 401 && token && !cleanPath.startsWith('/api/auth/') && typeof window !== 'undefined') {
+  if (response.status === 401 && token && !new Headers(options.headers).has('Authorization') && !cleanPath.startsWith('/api/driver/') && !cleanPath.startsWith('/api/auth/') && typeof window !== 'undefined') {
     localStorage.removeItem('auth_token');
     localStorage.removeItem('plant_transit_active_session');
     localStorage.removeItem('user_profile');
