@@ -6,7 +6,8 @@ import type { CreateBookingPayload, Vehicle } from '@plant-transit/shared-types'
 
 interface Env {
   SUPABASE_URL: string;
-  SUPABASE_ANON_KEY: string;
+  SUPABASE_ANON_KEY?: string;
+  SUPABASE_AUTH_ANON_KEY?: string;
   ENVIRONMENT?: string;
   WEBHOOK_NOTIFICATION_URL?: string;
   CORS_ORIGINS?: string;
@@ -255,6 +256,34 @@ export default {
           return jsonResponse({ error: 'vehicle_id and driver_id are required' }, 400, corsHeaders);
         }
 
+        const dispatcher = await verifiedCorporateUser(request, env);
+        if (!dispatcher) return jsonResponse({ error: 'Please sign in to continue.' }, 401, corsHeaders);
+        const role = corporateRole(dispatcher);
+        const siteId = dispatcher.app_metadata?.site_id;
+        if (!role || !['DISPATCHER', 'FH_HR_ADMIN', 'FLEET_ADMIN'].includes(role) ||
+            typeof siteId !== 'string' || !siteId) {
+          return jsonResponse({ error: 'Plant dispatch access required.' }, 403, corsHeaders);
+        }
+        if (status !== 'DISPATCHED') return jsonResponse({ error: 'Invalid dispatch status.' }, 400, corsHeaders);
+        const { data: existing, error: existingError } = await supabase.from('bookings')
+          .select('*').eq('id', bookingId).eq('site_id', siteId).maybeSingle();
+        if (existingError) return jsonResponse({ error: 'Could not verify booking.' }, 500, corsHeaders);
+        if (!existing) return jsonResponse({ error: 'Booking not found.' }, 404, corsHeaders);
+        const outstation = Boolean(existing.is_outstation ||
+          (existing.destination_location && !String(existing.destination_location).toLowerCase().includes('bharuch')));
+        if (existing.status !== 'APPROVED' ||
+            existing.admin_hr_approval_status !== 'APPROVED' ||
+            (outstation && (existing.fh_approval_status !== 'APPROVED' || existing.uh_approval_status !== 'APPROVED'))) {
+          return jsonResponse({ error: 'Complete all required approvals before dispatch.' }, 409, corsHeaders);
+        }
+        const [vehicleCheck, driverCheck] = await Promise.all([
+          supabase.from('vehicles').select('id').eq('id', vehicle_id).eq('site_id', siteId).maybeSingle(),
+          supabase.from('drivers').select('id').eq('id', driver_id).eq('site_id', siteId).maybeSingle()
+        ]);
+        if (vehicleCheck.error || driverCheck.error || !vehicleCheck.data || !driverCheck.data) {
+          return jsonResponse({ error: 'Select vehicle and driver from this plant.' }, 400, corsHeaders);
+        }
+
         // Update booking allotment
         const { data: updatedBooking, error: bookingErr } = await supabase
           .from('bookings')
@@ -265,10 +294,15 @@ export default {
             updated_at: new Date().toISOString(),
           })
           .eq('id', bookingId)
+          .eq('site_id', siteId)
+          .eq('status', 'APPROVED')
+          .eq('admin_hr_approval_status', 'APPROVED')
+          .eq('updated_at', existing.updated_at)
           .select()
-          .single();
+          .maybeSingle();
 
         if (bookingErr) throw bookingErr;
+        if (!updatedBooking) return jsonResponse({ error: 'Booking changed. Refresh and try again.' }, 409, corsHeaders);
 
         // Mark driver and vehicle as ON_TRIP if dispatched
         if (status === 'DISPATCHED') {
@@ -548,7 +582,7 @@ export default {
         { key: 'return_date', label: 'Return Date & Total No. of Days', section: 'Route & Schedule', enabled: true, required: false, isExtra: false },
         { key: 'pickup_time', label: 'Pickup Time', section: 'Route & Schedule', enabled: true, required: true, isExtra: false },
         { key: 'purpose_of_travel', label: 'Purpose Of Travel', section: 'Route & Schedule', enabled: true, required: true, isExtra: false },
-        { key: 'approval_workflow', label: 'Approval Matrix (Dept DH, FH, FH-HR/Admin, UH)', section: 'Approvals & Rules', enabled: true, required: true, isExtra: false },
+        { key: 'approval_workflow', label: 'Approval Matrix (FH, UH, FH-HR/Admin)', section: 'Approvals & Rules', enabled: true, required: true, isExtra: false },
 
         // Previously Configured Extra Fields (Preserved — Toggleable ON/OFF by Super Admin)
         { key: 'vehicle_category', label: 'Preferred Vehicle Category (Sedan / SUV / Bus)', section: 'Extra Configured Fields', enabled: false, required: false, isExtra: true },
@@ -2092,15 +2126,36 @@ export default {
         try {
           const bookingId = path.split('/')[3];
           const body = await request.json() as {
-            stage: 'DH' | 'FH' | 'UH' | 'FH_HR_ADMIN';
+            stage: 'FH' | 'UH' | 'FH_HR_ADMIN';
             decision?: 'APPROVED' | 'REJECTED';
             approver_name?: string;
             approver_email?: string;
             remarks?: string;
           };
 
-          const decision = body.decision || 'APPROVED';
-          const stage = body.stage || 'FH_HR_ADMIN';
+          const decision = body.decision;
+          const stage = body.stage;
+          const approver = await verifiedCorporateUser(request, env);
+          if (!approver) return jsonResponse({ error: 'Please sign in to continue.' }, 401, corsHeaders);
+          const role = corporateRole(approver);
+          const siteId = approver.app_metadata?.site_id;
+          const actorEmail = String(approver.email || '').trim().toLowerCase();
+          if (!['FH', 'UH', 'FH_HR_ADMIN'].includes(stage) ||
+              !['APPROVED', 'REJECTED'].includes(String(decision))) {
+            return jsonResponse({ error: 'A valid approval stage and decision are required.' }, 400, corsHeaders);
+          }
+          const requiredRole = stage === 'FH' ? 'FH_APPROVER'
+            : stage === 'UH' ? 'UH_APPROVER' : 'FH_HR_ADMIN';
+          if (role !== requiredRole || typeof siteId !== 'string' || !siteId || !actorEmail) {
+            return jsonResponse({ error: 'Your account is not authorized for this approval stage.' }, 403, corsHeaders);
+          }
+          const { data: membership, error: membershipError } = await supabase.from('site_users')
+            .select('is_active').eq('user_id', approver.id).eq('site_id', siteId).maybeSingle();
+          if (membershipError) return jsonResponse({ error: 'Could not verify plant account.' }, 500, corsHeaders);
+          if (membership?.is_active === false) return jsonResponse({ error: 'Inactive account.' }, 403, corsHeaders);
+          // Never trust caller-supplied approver identity.
+          body.approver_email = actorEmail;
+          body.approver_name = actorEmail;
           const cleanRemark = body.remarks ? String(body.remarks).trim() : null;
 
           if (decision === 'REJECTED' && !cleanRemark) {
@@ -2111,6 +2166,7 @@ export default {
             .from('bookings')
             .select('*')
             .eq('id', bookingId)
+            .eq('site_id', siteId)
             .single();
 
           if (fetchErr || !booking) {
@@ -2135,17 +2191,23 @@ export default {
             (booking.drop_location && !String(booking.drop_location).toLowerCase().includes('bharuch'))
           );
 
-          // Enforce assigned approver ownership check
-          const actorEmail = body.approver_email ? String(body.approver_email).trim().toLowerCase() : '';
-          if (stage === 'FH' && booking.assigned_fh_approver_email && actorEmail) {
-            if (String(booking.assigned_fh_approver_email).trim().toLowerCase() !== actorEmail) {
+          // Only pending requests and pending stages may be decided.
+          if (booking.status !== 'PENDING') return jsonResponse({ error: 'This booking is no longer pending.' }, 409, corsHeaders);
+          if (!isOutstation && stage !== 'FH_HR_ADMIN') {
+            return jsonResponse({ error: 'Local trips require only FH-HR / Admin approval.' }, 400, corsHeaders);
+          }
+          const stageField = stage === 'FH' ? 'fh_approval_status'
+            : stage === 'UH' ? 'uh_approval_status' : 'admin_hr_approval_status';
+          if (booking[stageField] !== 'PENDING') return jsonResponse({ error: 'This approval stage is not pending.' }, 409, corsHeaders);
+          if (stage === 'FH') {
+            if (String(booking.assigned_fh_approver_email || '').trim().toLowerCase() !== actorEmail) {
               return jsonResponse({
                 error: `This request is assigned to ${booking.assigned_fh_approver_name || booking.assigned_fh_approver_email}. Only the assigned FH Approver can act on it.`
               }, 403, corsHeaders);
             }
           }
-          if (stage === 'UH' && booking.assigned_uh_approver_email && actorEmail) {
-            if (String(booking.assigned_uh_approver_email).trim().toLowerCase() !== actorEmail) {
+          if (stage === 'UH') {
+            if (String(booking.assigned_uh_approver_email || '').trim().toLowerCase() !== actorEmail) {
               return jsonResponse({
                 error: `This request is assigned to ${booking.assigned_uh_approver_name || booking.assigned_uh_approver_email}. Only the assigned UH Approver can act on it.`
               }, 403, corsHeaders);
@@ -2161,7 +2223,6 @@ export default {
           }
 
           const updates: any = { updated_at: new Date().toISOString() };
-          if (stage === 'DH') updates.dh_approval_status = decision;
           if (stage === 'FH') {
             updates.fh_approval_status = decision;
             if (cleanRemark !== null) updates.fh_remarks = cleanRemark;
@@ -2190,30 +2251,19 @@ export default {
             }
           }
 
-          let { data: updated, error: upErr } = await supabase
+          const { data: updated, error: upErr } = await supabase
             .from('bookings')
             .update(updates)
             .eq('id', bookingId)
+            .eq('site_id', siteId)
+            .eq('status', 'PENDING')
+            .eq(stageField, 'PENDING')
+            .eq('updated_at', booking.updated_at)
             .select()
-            .single();
+            .maybeSingle();
 
-          // Fallback if booking_status enum in DB does not include REJECTED/APPROVED
-          if (upErr && upErr.message && upErr.message.includes('booking_status')) {
-            const fallbackUpdates = { ...updates };
-            fallbackUpdates.status = decision === 'REJECTED' ? 'CANCELLED' : 'PENDING';
-            const retry = await supabase
-              .from('bookings')
-              .update(fallbackUpdates)
-              .eq('id', bookingId)
-              .select()
-              .single();
-            updated = retry.data;
-            upErr = retry.error;
-          }
-
-          if (upErr) {
-            return jsonResponse({ error: upErr.message }, 500, corsHeaders);
-          }
+          if (upErr) return jsonResponse({ error: upErr.message }, 500, corsHeaders);
+          if (!updated) return jsonResponse({ error: 'Booking changed. Refresh and try again.' }, 409, corsHeaders);
 
           // Send stage update or rejection email to employee / next approver (non-blocking)
           if (updated) {
@@ -2234,8 +2284,6 @@ export default {
                     ? 'Functional Head (FH)'
                     : stage === 'UH'
                     ? 'Unit Head (UH)'
-                    : stage === 'DH'
-                    ? 'Department Head (DH)'
                     : 'FH-HR / Admin';
 
                 const actorLabel = body.approver_name ? `${body.approver_name} (${stageLabel})` : stageLabel;
@@ -3106,11 +3154,39 @@ export default {
                 email: resolvedEmail || null
               }];
 
-          const travelDate = body.travel_date || now.toISOString().slice(0, 10);
-          const pickupTime = body.pickup_time || '09:00';
-          const scheduledStart = `${travelDate}T${pickupTime}:00+05:30`;
-          const returnDate = body.return_date || travelDate;
-          const scheduledEnd = `${returnDate}T18:00:00+05:30`;
+          const travelDate = body.travel_date;
+          const pickupTime = body.pickup_time;
+          const roundTrip = body.trip_type === 'Round Trip';
+          const returnDate = roundTrip ? body.return_date : travelDate;
+
+          const scheduledStart = new Date(departure).toISOString();
+
+          const defaultEnd = Date.parse(
+            `${returnDate}T18:00:00+05:30`
+          );
+
+          const returnDayEnd = Date.parse(
+            `${returnDate}T23:59:59+05:30`
+          );
+
+          // Preserve the existing evening schedule.
+          // For late pickups, estimate a two-hour trip.
+          const endMs = defaultEnd > departure
+            ? defaultEnd
+            : departure + (2 * 60 * 60 * 1000);
+
+          if (
+            !Number.isFinite(defaultEnd) ||
+            !Number.isFinite(endMs) ||
+            endMs <= departure ||
+            (roundTrip && endMs > returnDayEnd)
+          ) {
+            return jsonResponse({
+              error: 'Invalid schedule. For a late round trip crossing midnight, select the next return date.'
+            }, 400, corsHeaders);
+          }
+
+          const scheduledEnd = new Date(endMs).toISOString();
 
           const originLoc = body.pickup_location || body.origin_location || 'Bharuch Plant Gate 1';
           const destLoc = body.drop_location || body.destination_location || '';
@@ -3150,7 +3226,7 @@ export default {
             return_date: returnDate,
             total_days: Number(body.total_days) || 1,
             is_outstation: isOutstation,
-            dh_approval_status: 'PENDING',
+            dh_approval_status: 'NOT_REQUIRED',
             fh_approval_status: isOutstation ? 'PENDING' : 'NOT_REQUIRED',
             uh_approval_status: isOutstation ? 'PENDING' : 'NOT_REQUIRED',
             admin_hr_approval_status: 'PENDING',
@@ -3173,18 +3249,7 @@ export default {
             return jsonResponse({ error: insErr.message }, 500, corsHeaders);
           }
 
-          // Also mirror passengers into booking_passengers table
-          if (created?.id && normalizedManifest.length > 0) {
-            const rows = normalizedManifest.map((p: any) => ({
-              booking_id: created.id,
-              passenger_name: p.name,
-              department: p.department,
-              mobile_number: p.mobile,
-              pickup_point: originLoc,
-              drop_point: destLoc
-            }));
-            await bookingDb.from('booking_passengers').insert(rows);
-          }
+          // Employee passenger rows are saved atomically by the database trigger.
 
                     // Send booking confirmation receipt to user if optional employee_email was provided
           if (created?.id && created.employee_email) {
@@ -3270,9 +3335,18 @@ export default {
           .order('scheduled_start_time', { ascending: false })
           .limit(50);
 
-        if (siteId) query = query.eq('site_id', siteId);
+        if (bookingRole !== 'SUPER_ADMIN') {
+          const verifiedSite = bookingUser?.app_metadata?.site_id;
+          if (typeof verifiedSite !== 'string' || !verifiedSite) return jsonResponse({ error: 'Plant assignment required.' }, 403, corsHeaders);
+          if (siteId && siteId !== verifiedSite) return jsonResponse({ error: 'Cross-plant access denied.' }, 403, corsHeaders);
+          query = query.eq('site_id', verifiedSite);
+        } else if (siteId) query = query.eq('site_id', siteId);
         if (bookingRole === 'EMPLOYEE_RIDER') query = query.eq('requester_id', bookingUser!.id);
-        else if (requesterId) query = query.eq('requester_id', requesterId);
+        else if (bookingRole === 'FH_APPROVER' || bookingRole === 'UH_APPROVER') {
+          const email = String(bookingUser?.email || '').trim().toLowerCase();
+          if (!email) return jsonResponse({ error: 'Verified email required.' }, 403, corsHeaders);
+          query = query.eq(bookingRole === 'FH_APPROVER' ? 'assigned_fh_approver_email' : 'assigned_uh_approver_email', email);
+        } else if (requesterId) query = query.eq('requester_id', requesterId);
 
         const { data, error } = await query;
         if (error) throw error;

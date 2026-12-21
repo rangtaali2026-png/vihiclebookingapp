@@ -9,7 +9,7 @@ import type {
   Database,
   VehicleCategory,
   Tables,
-} from '../../../packages/shared-types/src/database.types';
+} from '../../../../packages/database/types';
 
 export interface AllotmentCandidateRequest {
   bookingId: string;
@@ -223,7 +223,7 @@ export async function executeAutoAllotment(
   // Fetch booking details
   const { data: booking, error: bError } = await supabase
     .from('bookings')
-    .select('*, requester:users(name, phone, email)')
+    .select('*')
     .eq('id', bookingId)
     .eq('site_id', siteId)
     .single();
@@ -261,15 +261,21 @@ export async function executeAutoAllotment(
     return { success: false, rejectionReason: updateError.message };
   }
 
-  // Push notification payload to Cloudflare Queue (Firewall-safe async egress)
-  await queue.send({
+  // Resolve requester within the assigned tenant.
+  const { data: requester } = await supabase
+    .from('site_users')
+    .select('full_name, mobile_number')
+    .eq('user_id', booking.requester_id)
+    .eq('site_id', siteId)
+    .maybeSingle();
+
+  if (requester?.mobile_number) await queue.send({
     eventType: 'BOOKING_DISPATCHED',
     siteId: booking.site_id,
     bookingId: booking.id,
-    recipientPhone: (booking.requester as any)?.phone,
-    recipientEmail: (booking.requester as any)?.email,
+    recipientPhone: requester.mobile_number,
     payload: {
-      requesterName: (booking.requester as any)?.name || 'Employee',
+      requesterName: requester.full_name || 'Employee',
       vehiclePlate: allotment.vehicle.registration_number,
       vehicleModel: allotment.vehicle.model,
       driverName: allotment.driver.name,

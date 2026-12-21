@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { AuthenticatedRequest, withTenantContext, requireRoles } from '../middleware/tenant';
 import type { Env as TenantEnv } from '../middleware/tenant';
 import { findBestFitAllotment } from '../services/allotment';
-import type { NotificationPayload } from '../../../workers/queue-consumer/src/index';
+import type { NotificationPayload } from '../../../queue-consumer/src/index';
 
 export interface DispatchEnv extends TenantEnv {
   NOTIFICATIONS_QUEUE: Queue<NotificationPayload>;
@@ -15,7 +15,12 @@ export interface Env {
 }
 
 export async function handleApproveBooking(request: Request, env: Env): Promise<Response> {
-  const { bookingId, siteId, vehicleId, driverId } = await request.json();
+  const { bookingId, siteId, vehicleId, driverId } = await request.json<{
+    bookingId: string;
+    siteId: string;
+    vehicleId: string;
+    driverId: string;
+  }>();
 
   // 1. Initialize Supabase Client over HTTPS (Port 443)
   const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
@@ -66,7 +71,9 @@ export async function handleApproveBooking(request: Request, env: Env): Promise<
     headers: { 'Content-Type': 'application/json' }
   });
 
-  // =============================================================================
+}
+
+// =============================================================================
 // File: workers/api/src/routes/dispatch.ts
 // Description: Fleet Dispatch Controller: Admin Approvals, Auto-Allotment,
 //              Manual Vehicle/Driver Overrides, Cancellations, and Queue Publishing
@@ -292,7 +299,7 @@ export async function handleAdminOverrideAllotment(req: AuthenticatedRequest, en
       action: 'ADMIN_MANUAL_OVERRIDE',
       entity_table: 'bookings',
       entity_id: booking.id,
-      payload: {
+      new_data: {
         overridden_by: userId,
         reason: reason || 'Manual Transport Admin Dispatch Override',
         assigned_vehicle: selectedVehicle.registration_number,
@@ -433,7 +440,7 @@ async function queueBookingNotifications(
     passengerCount: number;
   }
 ) {
-  const tasks: Promise<void>[] = [];
+  const tasks: Promise<unknown>[] = [];
 
   // A. Alert to Requester (Vehicle + Driver assignment)
   if (data.requesterPhone) {
@@ -478,6 +485,4 @@ async function queueBookingNotifications(
   }
 
   await Promise.allSettled(tasks);
-}
-
 }

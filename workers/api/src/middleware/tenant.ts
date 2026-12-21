@@ -5,7 +5,7 @@
 // =============================================================================
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { Database, UserRole } from '../../../packages/shared-types/src/database.types';
+import type { Database, UserRole } from '../../../../packages/database/types';
 
 export interface Env {
   SUPABASE_URL: string;

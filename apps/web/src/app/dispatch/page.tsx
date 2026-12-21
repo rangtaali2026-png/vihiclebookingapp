@@ -4,10 +4,12 @@ import AppNavbar from '@/components/AppNavbar';
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { fetchApi } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import type { Booking, Vehicle, Driver, BookingPassenger } from '@plant-transit/shared-types';
 import { Users, X } from 'lucide-react';
 
 type DispatchBooking = Booking & {
+  admin_hr_approval_status?: string | null;
   fh_remarks?: string | null;
   uh_remarks?: string | null;
   admin_hr_remarks?: string | null;
@@ -27,6 +29,9 @@ type ManifestBooking = DispatchBooking & {
 };
 
 export default function DispatchPage() {
+  const { session } = useAuth();
+  const canApproveHr = session?.role === 'FH_HR_ADMIN';
+  const canDispatch = ['FH_HR_ADMIN', 'DISPATCHER', 'FLEET_ADMIN'].includes(session?.role || '');
   const [adminRemarksMap, setAdminRemarksMap] = useState<Record<string, string>>({});
   const [processingApprovalId, setProcessingApprovalId] = useState<string | null>(null);
 
@@ -247,6 +252,7 @@ export default function DispatchPage() {
     if (dispatchTab === 'HISTORY') {
       return b.status === 'COMPLETED' || b.status === 'REJECTED' || b.status === 'CANCELLED';
     }
+    if (!canApproveHr && b.status === 'PENDING') return false;
     return isReadyOrActiveForDispatch(b);
   });
 
@@ -437,7 +443,7 @@ export default function DispatchPage() {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right space-x-2">
-                        {(b.status === 'PENDING' || b.status === 'APPROVED') && (
+                        {canDispatch && b.status === 'APPROVED' && b.admin_hr_approval_status === 'APPROVED' && (
                           <button
                             type="button"
                             onClick={() => openAssignModal(b)}
@@ -447,7 +453,7 @@ export default function DispatchPage() {
                           </button>
                         )}
                         {/* FH-HR / Admin Approval & Remark Controls */}
-                        {(b.status === 'PENDING' || b.status === 'APPROVED') && (
+                        {canApproveHr && b.status === 'PENDING' && b.admin_hr_approval_status === 'PENDING' && (
                           <div className="mt-2 pt-2 border-t border-slate-100 space-y-1.5 text-left">
                             {(b.fh_remarks || b.uh_remarks) && (
                               <div className="text-[10px] text-slate-500 space-y-0.5">

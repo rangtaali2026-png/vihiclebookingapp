@@ -252,8 +252,8 @@ export default function VehicleRequestFormPage() {
         cost_center: enabledFields.cost_center ? costCenter : null,
         priority_flag: enabledFields.priority_flag ? priorityFlag : false,
         approval_chain: isOutstation
-          ? ['Dept. DH Approval', 'Functional Head (FH) Approval', 'Unit Head (UH) Approval', 'FH-HR/Admin Confirmation']
-          : ['Dept. DH Approval', 'FH-HR/Admin Confirmation']
+          ? ['Functional Head (FH) Approval', 'Unit Head (UH) Approval', 'FH-HR/Admin Confirmation']
+          : ['FH-HR/Admin Confirmation']
       };
 
       const res = await fetchApi<{ booking?: any; booking_reference?: string }>('/api/bookings', {
@@ -297,7 +297,7 @@ export default function VehicleRequestFormPage() {
                 <p className="text-xs text-emerald-700">
                   {isOutstation
                     ? 'Routed for mandatory Functional Head (FH) & Unit Head (UH) approval prior to Admin cab allotment.'
-                    : 'Routed to Dept. DH & Admin Team for first-come-first-serve cab allotment.'}
+                    : 'Routed to FH-HR / Admin for approval and subsequent cab allotment.'}
                 </p>
               </div>
             </div>
@@ -757,7 +757,7 @@ export default function VehicleRequestFormPage() {
                 >
                   {isOutstation
                     ? 'OUTSTATION (Outside Bharuch): Mandatory FH & UH Approval'
-                    : 'LOCAL (Within Bharuch): Dept. DH & Admin Approval'}
+                    : 'LOCAL (Within Bharuch): FH-HR / Admin Approval'}
                 </span>
               </div>
 
@@ -804,12 +804,8 @@ export default function VehicleRequestFormPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-                <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/50">
-                  <span className="block text-[10px] font-bold uppercase text-blue-600">Step 1</span>
-                  <span className="font-black text-slate-900">Dept. DH Approval</span>
-                  <span className="block text-[11px] text-slate-500 mt-0.5">Required for all requests</span>
-                </div>
+              <div className={`grid grid-cols-1 ${isOutstation ? 'sm:grid-cols-3' : ''} gap-3 text-xs`}>
+                {isOutstation && <>
 
                 <div
                   className={`p-3 rounded-xl border ${
@@ -818,7 +814,7 @@ export default function VehicleRequestFormPage() {
                       : 'border-slate-200 bg-slate-50 opacity-60'
                   }`}
                 >
-                  <span className="block text-[10px] font-bold uppercase text-amber-700">Step 2 (Outstation)</span>
+                  <span className="block text-[10px] font-bold uppercase text-amber-700">Step 1 (Outstation)</span>
                   <span className="font-black text-slate-900">FH Approval</span>
                   <span className="block text-[11px] text-slate-500 mt-0.5">
                     {isOutstation ? 'Mandatory Functional Head sign-off' : 'Not required for Bharuch local'}
@@ -832,15 +828,16 @@ export default function VehicleRequestFormPage() {
                       : 'border-slate-200 bg-slate-50 opacity-60'
                   }`}
                 >
-                  <span className="block text-[10px] font-bold uppercase text-amber-700">Step 3 (Outstation)</span>
+                  <span className="block text-[10px] font-bold uppercase text-amber-700">Step 2 (Outstation)</span>
                   <span className="font-black text-slate-900">UH Approval</span>
                   <span className="block text-[11px] text-slate-500 mt-0.5">
                     {isOutstation ? 'Mandatory Unit Head sign-off' : 'Not required for Bharuch local'}
                   </span>
                 </div>
 
+                </>}
                 <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50">
-                  <span className="block text-[10px] font-bold uppercase text-emerald-700">Final Step</span>
+                  <span className="block text-[10px] font-bold uppercase text-emerald-700">{isOutstation ? 'Step 3' : 'Step 1'}</span>
                   <span className="font-black text-slate-900">FH-HR / Admin Approval</span>
                   <span className="block text-[11px] text-slate-500 mt-0.5">Cab allotment & driver SMS/WhatsApp</span>
                 </div>

@@ -6,7 +6,7 @@
 // =============================================================================
 
 import { createClient } from '@supabase/supabase-js';
-import type { Database } from '../../../packages/shared-types/src/database.types';
+import type { Database } from '../../../packages/database/types';
 
 export interface NotificationPayload {
   eventType:

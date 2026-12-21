@@ -166,14 +166,14 @@ export default function TripReportsPage() {
 
       // DSIG (Approval authority badge)
       const dsig =
-        b.uh_approval_status === 'APPROVED'
+        b.admin_hr_approval_status === 'APPROVED'
+          ? 'HR'
+          : b.uh_approval_status === 'APPROVED'
           ? 'UH'
           : b.fh_approval_status === 'APPROVED'
           ? 'FH'
           : b.dh_approval_status === 'APPROVED'
           ? 'DH'
-          : b.admin_hr_approval_status === 'APPROVED'
-          ? 'HR'
           : b.status || 'PENDING';
 
       const depRaw = b.trip_started_at || b.scheduled_start_time;

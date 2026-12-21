@@ -16,6 +16,30 @@ interface UserProfile {
   role?: string;
 }
 
+function bookingScheduleIST(b: any, part: 'date' | 'time') {
+  const dt = new Date(b.scheduled_start_time || '');
+
+  if (!Number.isFinite(dt.getTime())) {
+    return part === 'date'
+      ? (b.travel_date || '-')
+      : (b.pickup_time || '-');
+  }
+
+  return part === 'date'
+    ? new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(dt)
+    : new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+      }).format(dt);
+}
+
 export default function ExecutiveApprovalsPage() {
   const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -75,7 +99,7 @@ export default function ExecutiveApprovalsPage() {
 
     const name =
       (b.employee_name && b.employee_name !== 'Employee' ? b.employee_name : null) ||
-      bp0?.passenger_name ||
+      bp0?.employee_name || bp0?.passenger_name ||
       pm0?.name ||
       b.employee_name ||
       'Plant Employee';
@@ -97,7 +121,7 @@ export default function ExecutiveApprovalsPage() {
 
     const mobile =
       b.mobile ||
-      bp0?.mobile_number ||
+      bp0?.contact_number || bp0?.mobile_number ||
       pm0?.mobile ||
       'Not Provided';
 
@@ -115,10 +139,10 @@ export default function ExecutiveApprovalsPage() {
     }
     if (Array.isArray(b.booking_passengers) && b.booking_passengers.length > 0) {
       return b.booking_passengers.map((p: any) => ({
-        name: p.passenger_name || 'Traveler',
+        name: p.employee_name || p.passenger_name || 'Traveler',
         empId: p.employee_code || p.employee_id || '-',
         dept: p.department || '-',
-        mobile: p.mobile_number || '-'
+        mobile: p.contact_number || p.mobile_number || '-'
       }));
     }
     const req = getRequesterDetails(b);
@@ -356,11 +380,11 @@ export default function ExecutiveApprovalsPage() {
                           <div className="text-[11px] text-slate-500 flex items-center gap-2">
                             <span className="inline-flex items-center gap-1">
                               <Calendar className="w-3 h-3" />
-                              {b.travel_date || (b.scheduled_start_time || '').slice(0, 10)}
+                              {bookingScheduleIST(b, 'date')}
                             </span>
                             <span className="inline-flex items-center gap-1">
                               <Clock className="w-3 h-3" />
-                              {b.pickup_time || '09:00'}
+                              {bookingScheduleIST(b, 'time')}
                             </span>
                           </div>
                           <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-600">
@@ -616,8 +640,8 @@ export default function ExecutiveApprovalsPage() {
                     <div>
                       <span className="block text-[10px] font-bold uppercase text-slate-400">Travel Date &amp; Pickup Time</span>
                       <span className="font-bold text-slate-800">
-                        {auditBooking.travel_date || (auditBooking.scheduled_start_time || '').slice(0, 10)} at{' '}
-                        {auditBooking.pickup_time || '09:00'}
+                        {bookingScheduleIST(auditBooking, 'date')} at{' '}
+                        {bookingScheduleIST(auditBooking, 'time')}
                       </span>
                     </div>
                     <div>

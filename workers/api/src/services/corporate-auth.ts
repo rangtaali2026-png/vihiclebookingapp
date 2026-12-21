@@ -2,7 +2,8 @@ import { createClient, type User } from '@supabase/supabase-js';
 
 export interface AuthEnv {
   SUPABASE_URL: string;
-  SUPABASE_ANON_KEY: string;
+  SUPABASE_ANON_KEY?: string;
+  SUPABASE_AUTH_ANON_KEY?: string;
 }
 
 // Never accept a role from user_metadata or from a browser-supplied profile.
@@ -19,12 +20,18 @@ export function corporateRole(user: User): string | null {
   return Object.prototype.hasOwnProperty.call(ROLE_MAP, role) ? ROLE_MAP[role] : null;
 }
 
+function corporatePublicKey(env: AuthEnv): string {
+  const key = env.SUPABASE_AUTH_ANON_KEY || env.SUPABASE_ANON_KEY;
+  if (!env.SUPABASE_URL || !key) {
+    throw new Error('Corporate authentication key is not configured.');
+  }
+  return key;
+}
+
 export function createCorporateAuthClient(env: AuthEnv) {
   // A distinct auth client avoids changing the database client's Authorization token.
-  if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
-    throw new Error('Authentication requires SUPABASE_URL and SUPABASE_ANON_KEY.');
-  }
-  return createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {
+
+  return createClient(env.SUPABASE_URL, corporatePublicKey(env), {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
   });
 }
@@ -32,7 +39,7 @@ export function createCorporateAuthClient(env: AuthEnv) {
 // Forward the verified account token for employee data queries so existing RLS
 // policies can enforce auth.uid() and site_id as well as the API's filters.
 export function createCorporateDataClient(env: AuthEnv, token: string) {
-  return createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {
+  return createClient(env.SUPABASE_URL, corporatePublicKey(env), {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     global: { headers: { Authorization: 'Bearer ' + token } }
   });
