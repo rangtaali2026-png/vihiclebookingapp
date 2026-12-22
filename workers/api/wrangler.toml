@@ -5,8 +5,8 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 ENVIRONMENT = "production"
-FRONTEND_URL = "https://vehiclebookingapp.pages.dev"
-CORS_ORIGINS = "https://vehiclebookingapp.pages.dev,https://*.vehiclebookingapp.pages.dev,http://localhost:3000"
+FRONTEND_URL = "https://vbs.sitp.in"
+CORS_ORIGINS = "https://vbs.sitp.in,https://vehiclebookingapp.pages.dev,https://*.vehiclebookingapp.pages.dev,http://localhost:3000"
 SUPABASE_URL = "https://uylsnmghommcvsxejyru.supabase.co"
 
 [[queues.producers]]

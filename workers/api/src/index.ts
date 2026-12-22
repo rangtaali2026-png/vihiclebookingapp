@@ -2605,8 +2605,22 @@ export default {
         if(rows?.length!==1) return jsonResponse({error:'Invalid driver mobile or password.'},401,corsHeaders);
         const d=rows[0];
         const auth=createCorporateAuthClient(env);
-        const {data,error:loginError}=await auth.auth.signInWithPassword({email:'driver-'+d.id+'@smartdrive.local',password:pass});
-        if(loginError || !data.user || !data.session || corporateRole(data.user)!=='DRIVER'
+        // Demo-only compatibility PIN: retain real, distinct Auth identities and
+        // never lower the project's password policy. A secret is required to enable it.
+        const demoKey=(env as any).DEMO_DRIVER_PIN_KEY;
+        const demoPin=pass==='12345';
+        let authPassword=pass;
+        if(demoPin){
+          if(env.SUPABASE_URL.replace(/\/+$/,'')!=='https://uylsnmghommcvsxejyru.supabase.co' ||
+             d.site_id!=='11111111-1111-1111-1111-111111111111' || typeof demoKey!=='string' || !/^[a-f0-9]{64}$/.test(demoKey))
+            return jsonResponse({error:'Invalid driver mobile or password.'},401,corsHeaders);
+          const enc=new TextEncoder();
+          const key=await crypto.subtle.importKey('raw',enc.encode(demoKey),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+          const mac=await crypto.subtle.sign('HMAC',key,enc.encode('smartdrive-demo-driver-v1:'+d.site_id+':'+d.id));
+          authPassword='Sd1!'+Array.from(new Uint8Array(mac),x=>x.toString(16).padStart(2,'0')).join('');
+        }
+        const {data,error:loginError}=await auth.auth.signInWithPassword({email:'driver-'+d.id+'@smartdrive.local',password:authPassword});
+        if(loginError || !data.user || !data.session || (demoPin && data.user.app_metadata?.demo_pin_enabled!==true) || corporateRole(data.user)!=='DRIVER'
           || data.user.app_metadata?.driver_id!==d.id || data.user.app_metadata?.site_id!==d.site_id)
           return jsonResponse({error:'Invalid driver mobile or password.'},401,corsHeaders);
         return jsonResponse({success:true,driver:d,token:data.session.access_token,expires_at:data.session.expires_at},200,corsHeaders);
